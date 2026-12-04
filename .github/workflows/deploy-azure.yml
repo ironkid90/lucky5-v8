@@ -55,9 +55,21 @@ jobs:
   test:
     name: Build & Test (Lucky5.Tests)
     runs-on: ubuntu-latest
+    outputs:
+      runtime: ${{ steps.scope.outputs.runtime }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Identify runtime changes in this push
+        id: scope
+        if: github.event_name == 'push'
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+        run: python3 tools/agents/deploy_scope.py "$BEFORE" "$AFTER" >> "$GITHUB_OUTPUT"
 
       - name: Setup .NET ${{ env.DOTNET_VERSION }}
         uses: actions/setup-dotnet@v6
@@ -92,7 +104,7 @@ jobs:
   deploy:
     name: Deploy to Azure Container Apps
     needs: test
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && needs.test.outputs.runtime == 'true')
     runs-on: ubuntu-latest
     permissions:
       contents: 'read'

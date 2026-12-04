@@ -1,0 +1,27 @@
+name: Agent toolkit
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+permissions:
+  contents: read
+jobs:
+  clean-checkout:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: node tools/agents/lucky5.mjs doctor
+      - run: node tools/agents/lucky5.mjs setup
+      - run: node tools/agents/lucky5.mjs verify
+      - run: python tools/agents/test_deploy_scope.py

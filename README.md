@@ -11,6 +11,19 @@ This repo starts from the strongest reusable parts of `Lucky5-v7` and deliberate
 
 ## Quick Start
 
+From a fresh checkout with Git, Node 24 and .NET SDK 10.0.400, run these commands from the repository root.
+
+```sh
+node tools/agents/lucky5.mjs doctor
+node tools/agents/lucky5.mjs setup
+node tools/agents/lucky5.mjs verify
+node tools/agents/lucky5.mjs start
+```
+
+For development profiles, test coverage, and the code map, open the [agent guide](docs/agent-guide/README.md). Pick implementation work from the [online game engineering plan](docs/ONLINE_GAME_IMPLEMENTATION_PLAN.md).
+
+The Windows launcher remains available.
+
 ```powershell
 # API + browser
 .\dev.ps1
