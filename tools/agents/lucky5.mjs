@@ -51,6 +51,7 @@ async function doctor() {
 
 function setup() {
     run('dotnet', ['restore', solution]);
+    if (existsSync('.config/dotnet-tools.json')) run('dotnet', ['tool', 'restore']);
     run(npm, ['ci', '--no-audit', '--no-fund'], {
         env: { ...process.env, PUPPETEER_SKIP_CHROMIUM_DOWNLOAD: '1' }
     });

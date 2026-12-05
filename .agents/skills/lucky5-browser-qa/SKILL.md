@@ -5,11 +5,11 @@ description: Validate the cabinet in desktop Chromium, touch emulation or Androi
 
 # Browser Qa
 
-Run `node tools/agents/lucky5.mjs setup` and `node tools/agents/lucky5.mjs start`. Wait for both health checks. Use `npx playwright test --config tools/agents/playwright.config.cjs --list` for discovery. Remove `--list` for execution. Capture traces with `npx playwright show-trace <trace.zip>`. Use disposable test accounts on a local API.
+Run `node tools/agents/lucky5.mjs setup`, then `LUCKY5_BROWSER_FIXTURE=1 node verify-cabinet-e2e.js` for a local funded run. Pass `--list` to discover cases. The [verification guide](../../../docs/ONLINE_GAME_VERIFICATION.md) also covers running against a separate server. Capture traces with `npx playwright show-trace <trace.zip>`. Use disposable test accounts on a local API.
 
-1. Sign in via the visible auth controls, wait for the active lobby, choose an open machine card, and check that the game screen and DEAL control become visible. Use web-first locators. Sign-in and cabinet entry were observed on desktop and Pixel 7 browser emulation at the baseline.
-2. The [legacy verifier](../../../verify-cabinet-e2e.js) waits for a removed lobby selector and catches failures internally. The preloader in [game.js](../../../server/src/Lucky5.Api/wwwroot/js/game.js) references a missing timer after assets complete. Record page exceptions even if the next screen appears.
-3. For the funded-hand milestone, attach command responses and server balances to UI assertions. Exercise tap and keyboard activation, background/resume during BET, and a notification arriving during a double-up reveal. Gate actions on confirmed state while preserving visual timing.
+1. Sign in via the visible auth controls, wait for the lobby and choose an open machine. Record page errors and check the configured minimum against the snapshot.
+2. In the deterministic win, confirm that the last stake stays on the meter after collection and that the next BET reserves the minimum. Use the [browser spec](../../../tests/e2e/cabinet.smoke.spec.js) to trace wallet, reservation and state versions.
+3. Use `node --test tests/frontend/cabinet-clock.test.mjs` for cadence at 60 Hz and 120 Hz and after a dropped frame. During a funded journey, verify that the double-up reel stops on input and that the server provides the challenger.
 4. On Android Chrome record device, viewport, orientation, touch controls, audio unlock and tab resume. Use `adb devices -l` and `adb reverse tcp:5051 tcp:5051` for a physical device. Emulation covers layout and input. Device-specific sign-off requires a real device or supported Android emulator.
 
 Store local test artifacts under `artifacts/`. Report whether the evidence covers discovery, sign-in, a funded hand or a device run. [Playwright best practices](https://playwright.dev/docs/best-practices) · [Device emulation](https://playwright.dev/docs/emulation)

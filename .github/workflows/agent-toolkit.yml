@@ -46,7 +46,7 @@ jobs:
 
   verification:
     name: Lucky5 verification
-    needs: clean-checkout
+    needs: [clean-checkout, online-integration]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -54,4 +54,56 @@ jobs:
       - name: Require a successful toolkit matrix
         env:
           TOOLKIT_RESULT: ${{ needs.clean-checkout.result }}
-        run: test "$TOOLKIT_RESULT" = success
+          ONLINE_RESULT: ${{ needs.online-integration.result }}
+        run: test "$TOOLKIT_RESULT" = success && test "$ONLINE_RESULT" = success
+  online-integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: lucky5_ci_fixture
+          POSTGRES_DB: lucky5
+        ports:
+          - 5432:5432
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 3s --health-retries 12
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 12
+    env:
+      LUCKY5_TEST_POSTGRES: Host=127.0.0.1;Port=5432;Database=lucky5;Username=postgres;Password=lucky5_ci_fixture
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: node tools/agents/lucky5.mjs setup
+      - run: dotnet test server/Lucky5.sln --filter FullyQualifiedName~PostgresGameplayTests
+      - run: node verify-cabinet-e2e.js
+        env:
+          LUCKY5_BROWSER_FIXTURE: '1'
+      - name: Verify published API processes through a crash
+        shell: bash
+        env:
+          LUCKY5_FIXTURE_ADMIN_PASSWORD: lucky5_admin_ci_fixture
+          LUCKY5_NODE_A: http://127.0.0.1:5072
+          LUCKY5_NODE_B: http://127.0.0.1:5073
+          ASPNETCORE_ENVIRONMENT: Development
+          Server__LoopbackOnly: 'true'
+          ConnectionStrings__SignalR: 127.0.0.1:6379
+          Logging__LogLevel__Default: Warning
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          export LUCKY5_BOOTSTRAP_ADMIN_PASSWORD="$LUCKY5_FIXTURE_ADMIN_PASSWORD"
+          docker exec "$POSTGRES_CONTAINER" createdb -U postgres lucky5_cluster
+          export LUCKY5_DATABASE_CONNECTION="${LUCKY5_TEST_POSTGRES/Database=lucky5/Database=lucky5_cluster}"
+          dotnet run --project server/tools/Lucky5.Database -- create-admin admin
+          export LUCKY5_RELEASE_DIRECTORY="$RUNNER_TEMP/lucky5-release"
+          export JWT__SIGNING_KEY="$(node -p "require('node:crypto').randomBytes(48).toString('hex')")"
+          dotnet publish server/src/Lucky5.Api -c Release -o "$LUCKY5_RELEASE_DIRECTORY"
+          node tests/integration/lucky5-cluster.mjs

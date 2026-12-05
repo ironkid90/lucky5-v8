@@ -108,10 +108,10 @@ public static class WebCabinetRegressionTests
 
         Assert(
             failures,
-            "The web cabinet double-up controls (BET/switch, TAKE HALF, TAKE SCORE) must resolve to GameController routes: switch, take-half, and cashout.",
-            gameJs.Contains("GAME_CONFIG.api.duSwitch", StringComparison.Ordinal)
-                && gameJs.Contains("GAME_CONFIG.api.duTakeHalf", StringComparison.Ordinal)
-                && gameJs.Contains("GAME_CONFIG.api.duCashout", StringComparison.Ordinal)
+            "Web double-up uses command receipts and the previous GameController routes remain callable.",
+            gameJs.Contains("playCabinetAction('double_up_switch'", StringComparison.Ordinal)
+                && gameJs.Contains("playCabinetAction('take_half'", StringComparison.Ordinal)
+                && gameJs.Contains("playCabinetAction('take_score'", StringComparison.Ordinal)
                 && gameControllerCs.Contains("[HttpPost(\"double-up/switch\")]", StringComparison.Ordinal)
                 && gameControllerCs.Contains("[HttpPost(\"double-up/take-half\")]", StringComparison.Ordinal)
                 && gameControllerCs.Contains("[HttpPost(\"double-up/cashout\")]", StringComparison.Ordinal)

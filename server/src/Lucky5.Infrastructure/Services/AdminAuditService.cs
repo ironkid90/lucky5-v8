@@ -5,7 +5,7 @@ using Lucky5.Application.Contracts;
 using Lucky5.Application.Dtos;
 using Lucky5.Domain.Entities;
 
-public sealed class AdminAuditService(InMemoryDataStore store) : IAdminAuditService
+public sealed class AdminAuditService(InMemoryDataStore store, Lucky5.Application.Interfaces.IDataStore? persistence = null) : IAdminAuditService
 {
     private static readonly StringComparer KeyComparer = StringComparer.OrdinalIgnoreCase;
     private static readonly string[] SensitiveKeyFragments =
@@ -20,7 +20,7 @@ public sealed class AdminAuditService(InMemoryDataStore store) : IAdminAuditServ
         "cookie"
     ];
 
-    public Task<AdminAuditEntryDto> AppendAsync(AdminAuditWriteDto write, CancellationToken cancellationToken)
+    public async Task<AdminAuditEntryDto> AppendAsync(AdminAuditWriteDto write, CancellationToken cancellationToken)
     {
         if (write.ActorUserId == Guid.Empty)
         {
@@ -37,7 +37,7 @@ public sealed class AdminAuditService(InMemoryDataStore store) : IAdminAuditServ
             throw new InvalidOperationException("Audit target type is required");
         }
 
-        var sequence = Interlocked.Increment(ref store.AdminAuditSequence);
+        var sequence = persistence?.UsesDurableSeats == true ? 0 : Interlocked.Increment(ref store.AdminAuditSequence);
         var record = new AdminAuditRecord
         {
             SequenceNumber = sequence,
@@ -54,20 +54,25 @@ public sealed class AdminAuditService(InMemoryDataStore store) : IAdminAuditServ
             Metadata = RedactMetadata(write.Metadata)
         };
 
-        store.AdminAuditRecords.Enqueue(record);
-        return Task.FromResult(ToDto(record));
+        if (persistence?.UsesDurableSeats == true)
+            await persistence.AppendAuditAsync(record);
+        else
+            store.AdminAuditRecords.Enqueue(record);
+        return ToDto(record);
     }
 
-    public Task<IReadOnlyList<AdminAuditEntryDto>> ListRecentAsync(int take, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<AdminAuditEntryDto>> ListRecentAsync(int take, CancellationToken cancellationToken, AdminAuditQuery? filter = null)
     {
         var boundedTake = Math.Clamp(take, 1, 500);
-        var records = store.AdminAuditRecords
-            .OrderByDescending(record => record.SequenceNumber)
+        filter ??= new AdminAuditQuery();
+        if (persistence?.UsesDurableSeats == true)
+            return (await persistence.ListAuditAsync(boundedTake, filter)).Select(ToDto).ToArray();
+        var records = filter.Apply(store.AdminAuditRecords.AsQueryable())
             .Take(boundedTake)
             .Select(ToDto)
             .ToArray();
 
-        return Task.FromResult<IReadOnlyList<AdminAuditEntryDto>>(records);
+        return records;
     }
 
     private static AdminAuditEntryDto ToDto(AdminAuditRecord record)

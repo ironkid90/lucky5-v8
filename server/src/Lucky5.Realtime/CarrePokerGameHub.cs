@@ -18,7 +18,8 @@ public sealed class CarrePokerGameHub(
     ConnectionRegistry registry,
     ISpectatorTracker spectatorTracker,
     IServiceScopeFactory scopeFactory,
-    IHubContext<CarrePokerGameHub> hubContext) : Hub
+    IHubContext<CarrePokerGameHub> hubContext,
+    DurableMachineSeats? durableSeats = null) : Hub
 {
     // Legacy v1 events (deprecated, kept for backward compatibility during migration)
     private const string MachineStateUpdatedEvent = "MachineStateUpdated";
@@ -58,6 +59,7 @@ public sealed class CarrePokerGameHub(
     // Public group-name accessors so non-hub senders (REST controllers via
     // IMachineStateNotifier) target the exact same groups.
     public static string MachineGroupNamePublic(int machineId) => GroupName(machineId);
+    public static string PlayerStateGroup(int machineId, Guid userId) => $"machine:state:{machineId}:{userId:N}";
     public static string SpectatorGroupNamePublic(int machineId) => SpectatorGroupName(machineId);
 
     /// <summary>Why a machine was force-released. Telemetry tag for the settlement path.</summary>
@@ -308,8 +310,16 @@ public sealed class CarrePokerGameHub(
         return base.OnConnectedAsync();
     }
 
-    public override Task OnDisconnectedAsync(Exception? exception)
+    public override async Task OnDisconnectedAsync(Exception? exception)
     {
+        if (durableSeats is { Enabled: true })
+        {
+            registry.Remove(Context.ConnectionId);
+            await RemoveDisconnectedSpectatorAsync();
+            await base.OnDisconnectedAsync(exception);
+            return;
+        }
+
         if (TryGetUserId(out var userId))
         {
             registry.Remove(Context.ConnectionId);
@@ -381,17 +391,24 @@ public sealed class CarrePokerGameHub(
             }
         }
 
+        await RemoveDisconnectedSpectatorAsync();
+        Context.Items.Remove(CurrentMachineContextKey);
+        await base.OnDisconnectedAsync(exception);
+    }
+
+    private async Task RemoveDisconnectedSpectatorAsync()
+    {
         if (Context.Items.TryGetValue("spectate-machine-id", out var specObj) && specObj is int specMachineId)
         {
             spectatorTracker.RemoveSpectator(specMachineId, Context.ConnectionId);
             var count = spectatorTracker.GetSpectatorCount(specMachineId);
-            _ = Clients.All.SendAsync("SpectatorsChanged", new { machineId = specMachineId, count }, CancellationToken.None);
-            _ = BroadcastLobbyMachinesUpdatedAsync(CancellationToken.None);
+            await Clients.All.SendAsync("SpectatorsChanged", new { machineId = specMachineId, count }, CancellationToken.None);
+            await BroadcastLobbyMachinesUpdatedAsync(CancellationToken.None);
         }
-
-        Context.Items.Remove(CurrentMachineContextKey);
-        return base.OnDisconnectedAsync(exception);
     }
+
+    internal static bool HasLiveSeat(int machineId, ConnectionRegistry connections)
+        => MachineOccupancy.TryGetValue(machineId, out var connection) && connections.TryGetUserId(connection, out _);
 
     public async Task JoinMachine(int machineId)
     {
@@ -405,6 +422,19 @@ public sealed class CarrePokerGameHub(
         {
             await EmitErrorAsync("UNAUTHORIZED", "Unauthorized");
             throw new HubException("Unauthorized");
+        }
+        if (durableSeats is { Enabled: true })
+        {
+            if (!await durableSeats.ClaimAsync(machineId, userId, Context.ConnectionId, Context.ConnectionAborted))
+                throw new HubException("Machine is unavailable or occupied");
+            if (TryGetCurrentMachineId(out var previous) && previous != machineId)
+                await LeaveMachine(previous);
+            Context.Items[CurrentMachineContextKey] = machineId;
+            await Groups.AddToGroupAsync(Context.ConnectionId, GroupName(machineId));
+            await Groups.AddToGroupAsync(Context.ConnectionId, PlayerStateGroup(machineId, userId));
+            await BroadcastMachineStateAsync(machineId, Clients.Caller, Context.ConnectionAborted, userId);
+            await BroadcastLobbyMachinesUpdatedAsync(Context.ConnectionAborted);
+            return;
         }
         var hasUserId = true;
         var isReclaimingPendingSeat = false;
@@ -496,6 +526,7 @@ public sealed class CarrePokerGameHub(
 
         Context.Items[CurrentMachineContextKey] = machineId;
         await Groups.AddToGroupAsync(Context.ConnectionId, GroupName(machineId));
+            await Groups.AddToGroupAsync(Context.ConnectionId, PlayerStateGroup(machineId, userId));
 
         // Emit MachineStatusChanged for lobby presence
         if (hasUserId)
@@ -503,7 +534,7 @@ public sealed class CarrePokerGameHub(
             await Clients.All.SendAsync(MachineStatusChangedEvent,
                 new { machineId, isOccupied = true, playerId = GetMemberId(userId), gameId = 0 },
                 Context.ConnectionAborted);
-            _ = BroadcastLobbyMachinesUpdatedAsync(Context.ConnectionAborted);
+            await BroadcastLobbyMachinesUpdatedAsync(Context.ConnectionAborted);
         }
 
         await BroadcastMachineStateAsync(machineId, Clients.Caller, Context.ConnectionAborted, userId);
@@ -513,6 +544,20 @@ public sealed class CarrePokerGameHub(
     {
         if (machineId <= 0)
         {
+            return;
+        }
+
+        if (durableSeats is { Enabled: true })
+        {
+            if (TryGetUserId(out var owner))
+            {
+                await durableSeats.ReleaseAsync(machineId, owner, Context.ConnectionId, expiredOnly: false, Context.ConnectionAborted);
+                await Groups.RemoveFromGroupAsync(Context.ConnectionId, PlayerStateGroup(machineId, owner));
+            }
+            await Groups.RemoveFromGroupAsync(Context.ConnectionId, GroupName(machineId));
+            if (TryGetCurrentMachineId(out var current) && current == machineId)
+                Context.Items.Remove(CurrentMachineContextKey);
+            await BroadcastLobbyMachinesUpdatedAsync(Context.ConnectionAborted);
             return;
         }
 
@@ -543,7 +588,7 @@ public sealed class CarrePokerGameHub(
         await Clients.All.SendAsync(MachineStatusChangedEvent,
             new { machineId, isOccupied = false, playerId = (int?)null, gameId = 0 },
             Context.ConnectionAborted);
-        _ = BroadcastLobbyMachinesUpdatedAsync(Context.ConnectionAborted);
+        await BroadcastLobbyMachinesUpdatedAsync(Context.ConnectionAborted);
 
         if (TryGetCurrentMachineId(out var currentMachineId) && currentMachineId == machineId)
         {
@@ -562,8 +607,8 @@ public sealed class CarrePokerGameHub(
         
         var count = spectatorTracker.GetSpectatorCount(machineId);
         await Clients.All.SendAsync("SpectatorsChanged", new { machineId, count }, Context.ConnectionAborted);
-        _ = BroadcastLobbyMachinesUpdatedAsync(Context.ConnectionAborted);
-        await BroadcastMachineStateAsync(machineId, Clients.Caller, Context.ConnectionAborted, TryGetUserId(out var spectUserId) ? spectUserId : (Guid?)null);
+        await BroadcastLobbyMachinesUpdatedAsync(Context.ConnectionAborted);
+        await BroadcastMachineStateAsync(machineId, Clients.Caller, Context.ConnectionAborted);
     }
 
     public async Task LeaveMachineAsSpectator(int machineId)
@@ -577,7 +622,7 @@ public sealed class CarrePokerGameHub(
 
         var count = spectatorTracker.GetSpectatorCount(machineId);
         await Clients.All.SendAsync("SpectatorsChanged", new { machineId, count }, Context.ConnectionAborted);
-        _ = BroadcastLobbyMachinesUpdatedAsync(Context.ConnectionAborted);
+        await BroadcastLobbyMachinesUpdatedAsync(Context.ConnectionAborted);
     }
 
     public async Task Deal(int machineId, decimal betAmount)
@@ -797,10 +842,11 @@ public sealed class CarrePokerGameHub(
         }
     }
 
-    public Task Heartbeat()
+    public async Task Heartbeat()
     {
         registry.Touch(Context.ConnectionId);
-        return Task.CompletedTask;
+        if (durableSeats is { Enabled: true } && TryGetCurrentMachineId(out var machineId) && TryGetUserId(out var owner))
+            await durableSeats.TouchAsync(machineId, owner, Context.ConnectionId, Context.ConnectionAborted);
     }
 
     public async Task GetAvailableMachines(int gameId)
@@ -816,6 +862,17 @@ public sealed class CarrePokerGameHub(
 
     public async Task ReconnectSync(int machineId, long lastStateVersion = 0, long lastSequenceNumber = 0)
     {
+        if (durableSeats is { Enabled: true })
+        {
+            await JoinMachine(machineId);
+            if (TryGetUserId(out var owner))
+            {
+                var replay = await gameService.GetCabinetReplayAsync(owner, machineId, lastStateVersion, lastSequenceNumber, Context.ConnectionAborted);
+                await Clients.Caller.SendAsync(CabinetReplayEvent, replay, Context.ConnectionAborted);
+            }
+            return;
+        }
+
         Context.Items[CurrentMachineContextKey] = machineId;
         registry.Touch(Context.ConnectionId);
 
@@ -906,6 +963,7 @@ public sealed class CarrePokerGameHub(
                 }
 
                 await Groups.AddToGroupAsync(Context.ConnectionId, GroupName(machineId));
+            await Groups.AddToGroupAsync(Context.ConnectionId, PlayerStateGroup(machineId, userId));
             }
 
             var replay = await gameService.GetCabinetReplayAsync(userId, machineId, lastStateVersion, lastSequenceNumber, Context.ConnectionAborted);
@@ -950,7 +1008,7 @@ public sealed class CarrePokerGameHub(
             // identity — neither the real username nor the GetMemberId pseudo-id —
             // leaves the server on the floor list. "Who is at which machine" is
             // revealed only to joined spectators of that machine, never on the lobby.
-            var isOccupied = MachineOccupancy.ContainsKey(machine.Id);
+            var isOccupied = machine.IsOccupied || MachineOccupancy.ContainsKey(machine.Id);
             result.Add(new LobbyMachineInfo(machine.Id, isOccupied, machine.SpectatorCount, machine.IdleSecondsRemaining, machine.ReservedUntilUtc));
         }
 

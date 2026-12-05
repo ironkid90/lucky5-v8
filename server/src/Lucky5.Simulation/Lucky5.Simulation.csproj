@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="..\Lucky5.Infrastructure\Lucky5.Infrastructure.csproj" />
     <ProjectReference Include="..\Lucky5.Domain\Lucky5.Domain.csproj" />
   </ItemGroup>
 </Project>

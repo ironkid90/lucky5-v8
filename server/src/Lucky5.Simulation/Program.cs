@@ -1,6 +1,12 @@
 using Lucky5.Domain.Entities;
 using Lucky5.Domain.Game.CleanRoom;
 
+if (args is ["--compare-service", var count])
+{
+    await ServiceBalanceComparison.RunAsync(int.Parse(count, System.Globalization.CultureInfo.InvariantCulture));
+    return;
+}
+
 // Parse command line arguments
 var rounds = 10_000;
 var minRtp = 0.78m;
@@ -86,9 +92,13 @@ if (targetRtpOverride > 0m)
 {
     cfg = cfg with { TargetRtp = targetRtpOverride };
 }
-if (drawAnteMultiplier != 1.0m)
+if (firstDrawAnteMultiplierOverride > 0m)
 {
-    cfg = cfg with { DrawAnteMultiplier = drawAnteMultiplier };
+    cfg = cfg with { FirstDrawAnteMultiplier = firstDrawAnteMultiplierOverride };
+}
+if (secondDrawAnteMultiplierOverride > 0m)
+{
+    cfg = cfg with { SecondDrawAnteMultiplier = secondDrawAnteMultiplierOverride };
 }
 if (minPayoutScaleOverride > 0m)
 {
@@ -100,7 +110,7 @@ var paytable = PaytableProfile.Lebanese;
 
 Console.WriteLine("=== Lucky5 RTP Monte Carlo Simulation ===");
 Console.WriteLine($"Bet: {Bet:N0} | Paytable: {paytable.Name}");
-Console.WriteLine($"Stake model: deal {Bet:N0} + draw {Bet * cfg.DrawAnteMultiplier:N0} = {Bet + Bet * cfg.DrawAnteMultiplier:N0} per hand (DrawAnteMultiplier={cfg.DrawAnteMultiplier})");
+Console.WriteLine($"Stake model: deal {Bet:N0} + draw {Bet * cfg.FirstDrawAnteMultiplier:N0} = {Bet + Bet * cfg.FirstDrawAnteMultiplier:N0} per hand (DrawAnteMultiplier={cfg.FirstDrawAnteMultiplier})");
 Console.WriteLine($"Controller nominal reserve: {cfg.TargetRtp:P2} = Base {cfg.TargetScaledBaseRtp:P2} + Jackpot {cfg.TargetJackpotRtp:P2} + Double-Up pressure target {cfg.TargetDoubleUpRtp:P2}");
 Console.WriteLine($"Machine close threshold: {cfg.CloseThreshold:N0} | Double-up always-on | DU pressure removals: {cfg.DoubleUpPressureMaxKeyRemovals} | Min DU deck: {cfg.DoubleUpMinDeckSize}");
 Console.WriteLine($"Run type: {(isCertificationRun ? "Certification" : "CI Gate")} | Rounds: {rounds:N0} | RTP range: [{minRtp:P2}, {maxRtp:P2}]");
@@ -141,7 +151,7 @@ SimulationResult RunSimulation(int rounds, PlayerBehavior behavior, int sampleIn
 
     for (var roundIndex = 0; roundIndex < rounds; roundIndex++)
     {
-        if (session.PendingReset || session.MachineCredits < Bet + (Bet * cfg.DrawAnteMultiplier))
+        if (session.PendingReset || session.MachineCredits < Bet + (Bet * cfg.FirstDrawAnteMultiplier))
         {
             session.StartNewSession();
             result.SessionsStarted++;
@@ -195,7 +205,7 @@ SimulationResult RunSimulation(int rounds, PlayerBehavior behavior, int sampleIn
         // Default DrawAnteMultiplier=1.0 → 1:1 model (deal + draw = 2x bet).
         // Real Lebanese/Caribbean Stud machines commonly use DrawAnteMultiplier=2.0
         // (deal 5K, draw 10K = 15K total) — this is a tuning lever, not a game rule change.
-        var drawAnte = (int)(Bet * cfg.DrawAnteMultiplier);
+        var drawAnte = (int)(Bet * cfg.FirstDrawAnteMultiplier);
         var totalAnte = Bet + drawAnte;
         ledger.CapitalIn += totalAnte;
                 ledger.RoundCount++;
@@ -1137,7 +1147,7 @@ void PrintFairnessReport()
 
     for (var i = 0; i < fairnessRounds; i++)
     {
-        if (fSession.PendingReset || fSession.MachineCredits < Bet + (Bet * cfg.DrawAnteMultiplier))
+        if (fSession.PendingReset || fSession.MachineCredits < Bet + (Bet * cfg.FirstDrawAnteMultiplier))
         {
             // Record session outcome
             var sessionIn = fLedger.CapitalIn - sessionStartIn;
@@ -1157,7 +1167,7 @@ void PrintFairnessReport()
         if (fSession.CounterplayScore >= 3 && policyMode == PolicyDistributionMode.Cold)
             policyMode = PolicyDistributionMode.Neutral;
 
-        var drawAnte = (int)(Bet * cfg.DrawAnteMultiplier);
+        var drawAnte = (int)(Bet * cfg.FirstDrawAnteMultiplier);
         var totalAnte = Bet + drawAnte;
         fLedger.CapitalIn += totalAnte;
         fLedger.RoundCount++;

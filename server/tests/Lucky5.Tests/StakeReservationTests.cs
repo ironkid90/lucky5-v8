@@ -6,6 +6,7 @@ using Lucky5.Application.Contracts;
 using Lucky5.Application.Dtos;
 using Lucky5.Application.Requests;
 using Lucky5.Domain.Entities;
+using Lucky5.Domain.Game.CleanRoom;
 using Lucky5.Infrastructure.Data.Repositories;
 using Lucky5.Infrastructure.Services;
 
@@ -30,7 +31,10 @@ public static class StakeReservationTests
             (nameof(LeaveReleasesAsync), LeaveReleasesAsync),
             (nameof(CashOutReleasesAsync), CashOutReleasesAsync),
             (nameof(ActiveRoundGuardsAsync), ActiveRoundGuardsAsync),
-            (nameof(CancelledCommandAsync), CancelledCommandAsync)
+            (nameof(CancelledCommandAsync), CancelledCommandAsync),
+            (nameof(SplitBeforeDoubleUpAsync), SplitBeforeDoubleUpAsync),
+            (nameof(ForcedCashoutFinishesZeroCreditHandAsync), ForcedCashoutFinishesZeroCreditHandAsync),
+            (nameof(InitialKentHands), InitialKentHands)
         ];
         foreach (var test in tests)
         {
@@ -51,15 +55,13 @@ public static class StakeReservationTests
         await f.CheckBalancesAsync(f.Funding, f.MinBet);
         Check(f.Wallet == wallet && f.Store.WalletLedger.Count == ledgerCount && f.Store.ActiveRounds.IsEmpty,
             "Reserving must not debit the wallet, append a Bet, or create a round.");
-        await f.ReserveAsync(f.MinBet);
-        Check(f.Session.ReservationId == id, "Same-amount BET must retain the reservation ID.");
         await f.ReserveAsync(f.MaxBet);
         Check(f.Session.ReservationId.HasValue && f.Session.ReservationId != id, "Changing stake must replace the reservation ID.");
         await f.CheckBalancesAsync(f.Funding, f.MaxBet);
-        await f.ReserveAsync(0m);
-        Check(f.Session.ReservationId is null && f.Session.ReservationExpiresUtc is null, "Zero BET must clear reservation metadata.");
+        await f.CancelAsync();
+        Check(f.Session.ReservationId is null && f.Session.ReservationExpiresUtc is null, "Cancel must clear reservation metadata.");
         await f.CheckBalancesAsync(f.Funding, 0m);
-        await f.ReserveAsync(0m);
+        await f.CancelAsync();
         await f.CheckBalancesAsync(f.Funding, 0m);
         Check(f.Wallet == wallet && f.BetCount == 0, "Cancellation must neither refund unspent credits nor charge a bet.");
     }
@@ -67,7 +69,7 @@ public static class StakeReservationTests
     private static async Task DuplicateConflictAndStaleCommandsAsync()
     {
         var f = await Fixture.CreateAsync();
-        var command = await f.CommandAsync("bet_change", Bet(f.MinBet));
+        var command = await f.CommandAsync("reserve_stake", Bet(f.MinBet));
         var accepted = await f.SubmitAsync(command);
         Accepted(accepted);
         var id = f.Session.ReservationId;
@@ -140,9 +142,9 @@ public static class StakeReservationTests
         foreach (var payload in new[] { Bet(f.MaxBet, Guid.NewGuid()), Bet(f.MaxBet, staleId), Bet(f.MinBet, currentId) })
         {
             Check(!(await f.SendAsync("deal", payload)).Accepted, "Wrong, replaced, or amount-mismatched reservation must reject.");
-            Check(f.Session.MachineCredits == f.Funding && f.BetCount == 0 && f.Store.ActiveRounds.IsEmpty, "Rejected DEAL must not debit or create a round.");
+            Check(f.Session.MachineCredits == f.Funding - f.MaxBet && f.BetCount == 0 && f.Store.ActiveRounds.IsEmpty, "Rejected DEAL must not debit or create a round.");
         }
-        await f.ReserveAsync(0m);
+        await f.CancelAsync();
         Check(!(await f.SendAsync("deal", Bet(f.MaxBet, currentId))).Accepted, "Cancelled reservation ID must not fall back to a legacy deal.");
     }
 
@@ -154,7 +156,7 @@ public static class StakeReservationTests
         try { await f.Service.DealAsync(f.UserId, new DealRequest(f.MachineId, f.MinBet), CancellationToken.None); }
         catch (InvalidOperationException) { rejected = true; }
         Check(rejected && f.BetCount == 0, "Legacy ID-less DEAL must reject while a reservation is active.");
-        await f.ReserveAsync(0m);
+        await f.CancelAsync();
         var deal = await f.Service.DealAsync(f.UserId, new DealRequest(f.MachineId, f.MinBet), CancellationToken.None);
         Check(deal.MachineCreditsAfterBet == f.Funding - f.MinBet && f.BetCount == 1, "Legacy ID-less DEAL remains supported when no reservation exists.");
     }
@@ -192,14 +194,14 @@ public static class StakeReservationTests
         var f = await Fixture.CreateAsync();
         await f.ReserveAsync(f.MinBet);
         var id = f.Session.ReservationId;
-        foreach (var amount in new object?[] { -1m, f.MinBet - 1m, f.MaxBet + 1m, "not-money", null })
+        foreach (var amount in new object?[] { -1m, f.MinBet - 1m, f.MinBet + 1m, f.MaxBet + 1m, "not-money", null })
         {
-            Check(!(await f.SendAsync("bet_change", new Dictionary<string, object?> { ["bet_amount"] = amount })).Accepted, $"Invalid stake {amount ?? "null"} must reject.");
-            Check(f.Session.ReservationId == id && f.Session.ReservedStake == f.MinBet && f.Session.MachineCredits == f.Funding, "Invalid replacement must preserve the prior hold and credits.");
+            Check(!(await f.SendAsync("reserve_stake", new Dictionary<string, object?> { ["bet_amount"] = amount })).Accepted, $"Invalid stake {amount ?? "null"} must reject.");
+            Check(f.Session.ReservationId == id && f.Session.ReservedStake == f.MinBet && f.Session.MachineCredits == f.Funding - f.MinBet, "Invalid replacement must preserve the prior hold and credits.");
         }
-        Check(!(await f.SendAsync("bet_change", new Dictionary<string, object?>())).Accepted, "Missing bet_amount must reject.");
+        Check(!(await f.SendAsync("reserve_stake", new Dictionary<string, object?>())).Accepted, "Missing bet_amount must reject.");
         var poor = await Fixture.CreateAsync(lastHand: true);
-        Check(!(await poor.SendAsync("bet_change", Bet(poor.MaxBet))).Accepted, "In-range but unaffordable stake must reject.");
+        Check(!(await poor.SendAsync("reserve_stake", Bet(poor.MaxBet))).Accepted, "In-range but unaffordable stake must reject.");
         Check(poor.Session.ReservedStake == 0m && poor.Session.MachineCredits == poor.MinBet, "Insufficient-credit reserve must not mutate funds.");
     }
 
@@ -241,7 +243,7 @@ public static class StakeReservationTests
             round.IsPayoutSettled = false;
             if (completed) { round.WinAmount = f.MinBet * 2m; round.OriginalWinAmount = round.WinAmount; }
             var credits = f.Session.MachineCredits;
-            Check(!(await f.SendAsync("bet_change", Bet(f.MinBet))).Accepted, "Active/unsettled round must block a new reservation.");
+            Check(!(await f.SendAsync("reserve_stake", Bet(f.MinBet))).Accepted, "Active/unsettled round must block a new reservation.");
             Check(!(await f.SendAsync("deal", Bet(f.MinBet))).Accepted, "Active/unsettled round must block a second DEAL.");
             Check(f.Session.ReservedStake == 0m && f.Session.MachineCredits == credits && f.Store.ActiveRounds.Count == 1 && f.BetCount == 1,
                 "Active-round guards must leave existing round and balances intact.");
@@ -262,6 +264,61 @@ public static class StakeReservationTests
         Check(cancelled && f.BetCount == 0 && f.Store.ActiveRounds.IsEmpty && f.Session.ReservationId == id,
             "Pre-cancelled DEAL must not consume its reservation.");
         await f.CheckBalancesAsync(f.Funding, f.MinBet);
+    }
+
+    private static async Task SplitBeforeDoubleUpAsync()
+    {
+        foreach (var startBeforeCollect in new[] { false, true })
+        {
+            var f = await Fixture.CreateAsync();
+            var deal = await f.Service.DealAsync(f.UserId, new DealRequest(f.MachineId, f.MinBet), CancellationToken.None);
+            var round = f.Store.ActiveRounds[deal.RoundId];
+            round.IsCompleted = true;
+            round.WinAmount = round.OriginalWinAmount = 101m;
+            var opening = f.Session.MachineCredits;
+            var half = await f.Service.TakeHalfAsync(f.UserId, round.RoundId, CancellationToken.None);
+            Check(half.CurrentAmount == 51 && f.Session.MachineCredits == opening + 50, "Half an odd award must leave 51 outstanding.");
+            var snapshot = await f.NewService().GetCabinetSnapshotAsync(f.UserId, f.MachineId, CancellationToken.None);
+            Check(snapshot.Credits.PendingWinAmount == "51", "Recovery must expose only the outstanding award.");
+            if (startBeforeCollect)
+            {
+                var start = await f.NewService().StartDoubleUpAsync(f.UserId, round.RoundId, CancellationToken.None);
+                Check(start.CurrentAmount == 51, "Double-up must start with the unsplit amount.");
+            }
+            await f.NewService().CashoutDoubleUpAsync(f.UserId, round.RoundId, CancellationToken.None);
+            await f.NewService().CashoutDoubleUpAsync(f.UserId, round.RoundId, CancellationToken.None);
+            Check(round.SettledAmount == 101m && f.Session.MachineCredits == opening + 101,
+                "Collect and retry must credit only the original 101 across both postings.");
+        }
+    }
+
+    private static async Task ForcedCashoutFinishesZeroCreditHandAsync()
+    {
+        var f = await Fixture.CreateAsync(lastHand: true);
+        var deal = await f.Service.DealAsync(f.UserId, new DealRequest(f.MachineId, f.MinBet), CancellationToken.None);
+        var payload = new Dictionary<string, object?>
+        {
+            ["round_id"] = deal.RoundId.ToString(),
+            ["hold_indexes"] = JsonSerializer.SerializeToElement(new[] { 0, 2 })
+        };
+        var hold = await f.SendAsync("hold", payload);
+        Accepted(hold);
+        Check(hold.Snapshot?.Hand.HeldIndexes.SequenceEqual(new[] { 0, 2 }) == true, "The accepted hold mask must be recoverable.");
+        var round = f.Store.ActiveRounds[deal.RoundId];
+        var payout = await f.NewService().CashOutAsync(f.UserId, f.MachineId, CancellationToken.None, bypassRules: true);
+        Check(round.IsCompleted && payout.MachineCredits == 0 && round.FinalCards.Count == 5,
+            "Expiry must resolve the funded hand at a zero-credit balance.");
+        Check(round.FinalCards[0].Code == round.InitialCards[0].Code && round.FinalCards[2].Code == round.InitialCards[2].Code,
+            "Expiry must use the saved holds.");
+    }
+
+    private static Task InitialKentHands()
+    {
+        Check(FiveCardDrawEngine.IsKentDeal(FiveCardDrawEngine.ParseCards(["AS", "2D", "3H", "4C", "5S"])), "Ordered Ace-low wheel should qualify.");
+        Check(FiveCardDrawEngine.IsKentDeal(FiveCardDrawEngine.ParseCards(["9S", "8D", "7H", "6C", "5S"])), "Descending straight should qualify.");
+        Check(!FiveCardDrawEngine.IsKentDeal(FiveCardDrawEngine.ParseCards(["2S", "3S", "4S", "5S", "6S"])), "Straight flush should not count for Kent.");
+        Check(!FiveCardDrawEngine.IsKentDeal(FiveCardDrawEngine.ParseCards(["5S", "4D", "3H", "2C", "AS"])), "Reverse wheel should not qualify.");
+        return Task.CompletedTask;
     }
 
     private static Dictionary<string, object?> Bet(decimal amount, Guid? reservationId = null)
@@ -316,26 +373,33 @@ public static class StakeReservationTests
             => Service.SubmitCabinetCommandAsync(UserId, command, CancellationToken.None);
         public async Task<CabinetCommandResultDto> SendAsync(string type, IReadOnlyDictionary<string, object?> payload)
             => await SubmitAsync(await CommandAsync(type, payload));
-        public async Task ReserveAsync(decimal amount) => Accepted(await SendAsync("bet_change", Bet(amount)));
+        public async Task ReserveAsync(decimal amount) => Accepted(await SendAsync("reserve_stake", Bet(amount)));
+        public async Task CancelAsync()
+        {
+            if (Session.ReservationId is Guid id)
+                Accepted(await SendAsync("cancel_stake", new Dictionary<string, object?> { ["reservation_id"] = id.ToString() }));
+        }
 
         public async Task CheckBalancesAsync(decimal gross, decimal reserved)
         {
             var dto = await Service.GetMachineSessionAsync(UserId, MachineId, CancellationToken.None);
             var snapshot = await Service.GetCabinetSnapshotAsync(UserId, MachineId, CancellationToken.None);
-            Check(Session.MachineCredits == gross && Session.ReservedStake == reserved && dto.MachineCredits == gross && dto.ReservedStake == reserved,
-                $"Expected gross={gross}, reserved={reserved}; stored gross={Session.MachineCredits}, reserved={Session.ReservedStake}.");
-            // Serialize real DTOs to verify the wire contract as well as service behavior.
-            var sessionJson = JsonSerializer.SerializeToElement(dto);
-            Check(sessionJson.GetProperty("AvailableCredits").GetDecimal() == gross - reserved, "Session DTO available credits must subtract the hold.");
-            Check(sessionJson.GetProperty("ReservationStatus").ValueKind is JsonValueKind.String or JsonValueKind.Null, "Session DTO must expose reservation status.");
+            var available = gross - reserved;
+            Check(Session.MachineCredits == available && Session.ReservedStake == reserved
+                && dto.MachineCredits == available && dto.ReservedStake == reserved,
+                $"Expected available={available}, reserved={reserved}; stored available={Session.MachineCredits}, reserved={Session.ReservedStake}.");
             var credits = JsonSerializer.SerializeToElement(snapshot.Credits);
-            Check(credits.GetProperty("machine_credits").GetString() == gross.ToString("0.##", CultureInfo.InvariantCulture)
-                && decimal.Parse(credits.GetProperty("reserved_stake").GetString()!, CultureInfo.InvariantCulture) == reserved
-                && decimal.Parse(credits.GetProperty("available_credits").GetString()!, CultureInfo.InvariantCulture) == gross - reserved,
-                "Cabinet credits must expose invariant string-decimal gross/reserved/available values.");
-            Check(credits.TryGetProperty("reservation_id", out var id) && (reserved == 0m ? id.ValueKind == JsonValueKind.Null : id.GetGuid() == Session.ReservationId), "Cabinet reservation ID must match persisted state.");
-            Check(credits.TryGetProperty("reservation_expires_utc", out var expiry) && (reserved == 0m ? expiry.ValueKind == JsonValueKind.Null : expiry.GetDateTime() == Session.ReservationExpiresUtc), "Cabinet expiry must match persisted state.");
-            Check(credits.TryGetProperty("reservation_status", out _), "Cabinet credits must expose reservation_status.");
+            Check(decimal.Parse(credits.GetProperty("machine_credits").GetString()!, CultureInfo.InvariantCulture) == available
+                && decimal.Parse(credits.GetProperty("reserved_stake").GetString()!, CultureInfo.InvariantCulture) == reserved,
+                "Snapshot must distinguish available and reserved credits.");
+            Check(reserved == 0m
+                ? !credits.TryGetProperty("reservation_id", out _)
+                : credits.GetProperty("reservation_id").GetGuid() == Session.ReservationId,
+                "Snapshot identity must match the active reservation.");
+            Check(reserved == 0m
+                ? !credits.TryGetProperty("reservation_expires_utc", out _)
+                : credits.GetProperty("reservation_expires_utc").GetDateTime() == Session.ReservationExpiresUtc,
+                "Snapshot expiry must match the active reservation.");
             if (reserved > 0m) Check(snapshot.Session.IsArmed, "A reserved session must be armed, including the last available hand.");
         }
     }

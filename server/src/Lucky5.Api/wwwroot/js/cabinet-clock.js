@@ -13,6 +13,7 @@ window.CabinetClock = (function () {
     let accumulatedMs = 0;
     const tickIntervalMs = 1000 / 60; // ~16.67ms
     let isRunning = false;
+    let frameRequest = null;
     let queueOrder = 0; // monotonic counter for stable ordering
 
     function start(options = {}) {
@@ -35,21 +36,29 @@ window.CabinetClock = (function () {
         }
         lastTime = performance.now();
         accumulatedMs = 0;
-        requestAnimationFrame(update);
+        frameRequest = requestAnimationFrame(update);
     }
 
     function update(now) {
+        frameRequest = null;
         if (!isRunning) return;
-        let dt = now - lastTime;
-        if (dt > 1000) dt = tickIntervalMs; // clamp giant lag spikes
+        const elapsed = Math.max(0, now - lastTime);
         lastTime = now;
-        accumulatedMs += dt;
+        accumulatedMs += Math.min(elapsed, tickIntervalMs * 2);
 
-        while (accumulatedMs >= tickIntervalMs) {
-            accumulatedMs -= tickIntervalMs;
+        // Retain fractional phase on fast displays. A dropped frame never
+        // runs two visible cabinet ticks in the same paint.
+        if (accumulatedMs + 0.001 >= tickIntervalMs) {
+            accumulatedMs = Math.max(0, accumulatedMs - tickIntervalMs) % tickIntervalMs;
             tick();
         }
-        requestAnimationFrame(update);
+        if (isRunning && frameRequest === null) frameRequest = requestAnimationFrame(update);
+    }
+
+    function stop() {
+        isRunning = false;
+        if (frameRequest !== null) cancelAnimationFrame(frameRequest);
+        frameRequest = null;
     }
 
     function tick() {
@@ -164,7 +173,7 @@ window.CabinetClock = (function () {
 
     return {
         start,
-        stop: () => { isRunning = false; },
+        stop,
         getTickCount: () => tickCount,
         msToTicks,
         delayTicks,

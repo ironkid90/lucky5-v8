@@ -23,10 +23,15 @@
     function guardSession() {
         var session = (global.AdminSession && global.AdminSession.isValid()) ? global.AdminSession.get() : null;
         var role = session && session.profile && session.profile.role ? String(session.profile.role).toLowerCase() : '';
-        if (!session || role !== 'admin') {
+        if (!session || (role !== 'admin' && !(role === 'agent' && currentPageName() === 'agents.html'))) {
             if (global.AdminSession) global.AdminSession.clear();
             global.location.href = 'login.html';
             return null;
+        }
+        if (role === 'agent') {
+            document.querySelectorAll('.admin-nav-link').forEach(link => {
+                if (!link.getAttribute('href')?.endsWith('agents.html')) link.hidden = true;
+            });
         }
         return session;
     }

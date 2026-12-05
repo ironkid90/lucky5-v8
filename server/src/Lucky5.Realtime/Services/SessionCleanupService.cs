@@ -2,6 +2,7 @@ namespace Lucky5.Realtime.Services;
 
 using Lucky5.Domain.Entities;
 using Lucky5.Application.Contracts;
+using Lucky5.Application.Interfaces;
 using Lucky5.Infrastructure.Services;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -41,6 +42,11 @@ public sealed class SessionCleanupService : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        using (var scope = _scopeFactory.CreateScope())
+        {
+            if (scope.ServiceProvider.GetRequiredService<IDataStore>().UsesDurableSeats) return;
+        }
+
         // Wait a bit before first cleanup to let the server fully start
         await Task.Delay(TimeSpan.FromSeconds(30), stoppingToken);
 
@@ -75,14 +81,16 @@ public sealed class SessionCleanupService : BackgroundService
         // Create a scope to safely resolve the scoped IGameService
         using var scope = _scopeFactory.CreateScope();
         var gameService = scope.ServiceProvider.GetRequiredService<IGameService>();
+        var registry = scope.ServiceProvider.GetRequiredService<ConnectionRegistry>();
 
         foreach (var (roundId, round) in staleRounds)
         {
             // If the round had pending winnings or an active DU session,
             // use CashOutAsync to properly settle DU credits and zero out
             // the session (prevents double-settlement if player reconnects).
-            if (round.WinAmount > 0m && !round.IsPayoutSettled)
+            if (!round.IsCompleted || round.OutstandingAward > 0m)
             {
+                if (CarrePokerGameHub.HasLiveSeat(round.MachineId, registry)) continue;
                 try
                 {
                     await gameService.CashOutAsync(round.UserId, round.MachineId, cancellationToken, bypassRules: true);
@@ -138,6 +146,7 @@ public sealed class SessionCleanupService : BackgroundService
 
         foreach (var session in staleSessions)
         {
+            if (CarrePokerGameHub.HasLiveSeat(session.MachineId, registry)) continue;
             try
             {
                 var result = await CarrePokerGameHub.ForceReleaseMachineCoreAsync(

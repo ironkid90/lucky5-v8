@@ -5,259 +5,120 @@ using Lucky5.Application.Contracts;
 using Lucky5.Application.Dtos;
 using Lucky5.Application.Requests;
 using Lucky5.Domain.Entities;
+using Lucky5.Application.Interfaces;
+using Lucky5.Infrastructure.Data.Repositories;
 
-public sealed class AuthService(InMemoryDataStore store, ITokenService tokenService) : IAuthService
+public sealed class AuthService(InMemoryDataStore store, ITokenService tokenService, IDataStore? persistence = null) : IAuthService
 {
-    public Task<(AuthTokens Tokens, MemberProfileDto Profile)> LoginAsync(LoginRequest request, CancellationToken cancellationToken)
+    private readonly IDataStore accounts = persistence ?? new InMemoryDataStoreAdapter(store);
+
+    public async Task<(AuthTokens Tokens, MemberProfileDto Profile)> LoginAsync(LoginRequest request, CancellationToken cancellationToken)
     {
-        var user = store.Users.Values.FirstOrDefault(x => x.Username.Equals(request.Username, StringComparison.OrdinalIgnoreCase));
-        var passwordMatches = user is not null && VerifyPassword(user, request.Password);
-        if (user is null || !passwordMatches)
-        {
+        var user = await accounts.GetUserByUsernameAsync(request.Username);
+        if (user is not { IsActive: true } || !VerifyPassword(user, request.Password))
             throw new InvalidOperationException("Invalid credentials");
-        }
-
         if (!user.IsOtpVerified)
-        {
             throw new InvalidOperationException("OTP not verified");
-        }
-
-        var access = tokenService.IssueToken(user.Id, TimeSpan.FromHours(8), user.Role);
-        var refresh = tokenService.IssueToken(user.Id, TimeSpan.FromDays(30), user.Role);
-        var memberProfile = store.MemberProfiles[user.Id];
-        memberProfile.LastSeenUtc = DateTime.UtcNow;
-
-        return Task.FromResult((new AuthTokens(access, refresh, DateTime.UtcNow.AddHours(8)), ToDto(memberProfile)));
+        await RequireActiveAgentAsync(user);
+        // VerifyPassword upgrades old hashes in place.
+        await accounts.UpdateUserAsync(user);
+        var profile = await accounts.GetProfileAsync(user.Id) ?? throw new KeyNotFoundException("User profile not found");
+        profile.LastSeenUtc = DateTime.UtcNow;
+        await accounts.UpdateProfileAsync(profile);
+        return (IssueTokens(user), ToDto(profile, user.Role));
     }
 
-    public Task<(MemberProfileDto Profile, PendingOtpChallengeDto Challenge)> SignupAsync(SignupRequest request, CancellationToken cancellationToken)
+    public async Task<(MemberProfileDto Profile, PendingOtpChallengeDto Challenge)> SignupAsync(SignupRequest request, CancellationToken cancellationToken)
     {
-        if (store.Users.Values.Any(x => x.Username.Equals(request.Username, StringComparison.OrdinalIgnoreCase)))
-        {
-            throw new InvalidOperationException("Username already exists");
-        }
-
         var challenge = CreateOtpChallenge();
-        var user = new User
-        {
-            Username = request.Username,
-            PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.Password),
-            PhoneNumber = request.PhoneNumber,
-            Email = request.Email ?? string.Empty,
-            FullName = request.FullName ?? request.Username,
-            DateOfBirth = request.DateOfBirth,
-            IsOtpVerified = false,
-            PendingOtp = challenge.OtpCode,
-            PendingOtpExpiresUtc = challenge.ExpiresAtUtc,
-            Role = "player",
-            AgentId = request.AgentId
-        };
-
-        store.Users[user.Id] = user;
-        store.Profiles[user.Id] = user;
-        store.MemberProfiles[user.Id] = new MemberProfile
-        {
-            UserId = user.Id,
-            Username = user.Username,
-            DisplayName = user.Username,
-            FullName = user.FullName,
-            Email = user.Email.Length > 0 ? user.Email : $"{user.Username}@lucky5.local",
-            PhoneNumber = user.PhoneNumber,
-            DateOfBirth = user.DateOfBirth,
-            WalletBalance = 200000m,
-            Credit = 0m,
-            TotalWins = 0,
-            AgentId = user.AgentId,
-            GeneratedID = user.GeneratedID,
-            MinimumOut = 0m,
-            BonusDate = null,
-            BonusRechargeCount = 0,
-            LastSeenUtc = DateTime.UtcNow
-        };
-
-        return Task.FromResult((ToDto(store.MemberProfiles[user.Id]), challenge));
+        var profile = await CreateProfileAsync(request with { AgentId = null }, "player", challenge, cancellationToken);
+        return (profile, challenge);
     }
 
     public Task<MemberProfileDto> RegisterWithProfileAsync(SignupRequest request, string role, CancellationToken cancellationToken)
+        => CreateProfileAsync(request, string.IsNullOrWhiteSpace(role) ? "player" : role.ToLowerInvariant(), null, cancellationToken);
+
+    private Task<MemberProfileDto> CreateProfileAsync(SignupRequest request, string role, PendingOtpChallengeDto? challenge, CancellationToken ct)
+        => accounts.ExecuteAtomicallyAsync(async () =>
+        {
+            if (await accounts.GetUserByUsernameAsync(request.Username) is not null)
+                throw new InvalidOperationException("Username already exists");
+            var user = new User
+            {
+                Username = request.Username,
+                PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.Password),
+                PhoneNumber = request.PhoneNumber,
+                Email = request.Email ?? string.Empty,
+                FullName = request.FullName ?? request.Username,
+                DateOfBirth = request.DateOfBirth,
+                IsOtpVerified = challenge is null,
+                PendingOtp = challenge?.OtpCode,
+                PendingOtpExpiresUtc = challenge?.ExpiresAtUtc,
+                Role = role,
+                AgentId = request.AgentId
+            };
+            var profile = new MemberProfile
+            {
+                UserId = user.Id, Username = user.Username, DisplayName = user.Username,
+                FullName = user.FullName, Email = user.Email, PhoneNumber = user.PhoneNumber,
+                DateOfBirth = user.DateOfBirth, AgentId = user.AgentId, GeneratedID = user.GeneratedID,
+                LastSeenUtc = DateTime.UtcNow
+            };
+            await accounts.CreateUserAsync(user);
+            await accounts.CreateProfileAsync(profile);
+            return ToDto(profile, role);
+        }, ct);
+
+    public async Task<bool> VerifyOtpAsync(VerifyOtpRequest request, CancellationToken cancellationToken)
     {
-        if (store.Users.Values.Any(x => x.Username.Equals(request.Username, StringComparison.OrdinalIgnoreCase)))
-        {
-            throw new InvalidOperationException("Username already exists");
-        }
-
-        var user = new User
-        {
-            Username = request.Username,
-            PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.Password),
-            PhoneNumber = request.PhoneNumber,
-            Email = request.Email ?? string.Empty,
-            FullName = request.FullName ?? request.Username,
-            DateOfBirth = request.DateOfBirth,
-            IsOtpVerified = true,
-            PendingOtp = null,
-            PendingOtpExpiresUtc = null,
-            Role = string.IsNullOrWhiteSpace(role) ? "player" : role.ToLowerInvariant(),
-            AgentId = request.AgentId
-        };
-
-        store.Users[user.Id] = user;
-        store.Profiles[user.Id] = user;
-        store.MemberProfiles[user.Id] = new MemberProfile
-        {
-            UserId = user.Id,
-            Username = user.Username,
-            DisplayName = user.Username,
-            FullName = user.FullName,
-            Email = user.Email.Length > 0 ? user.Email : $"{user.Username}@lucky5.local",
-            PhoneNumber = user.PhoneNumber,
-            DateOfBirth = user.DateOfBirth,
-            WalletBalance = 0m,
-            Credit = 0m,
-            TotalWins = 0,
-            AgentId = user.AgentId,
-            GeneratedID = user.GeneratedID,
-            MinimumOut = 0m,
-            BonusDate = null,
-            BonusRechargeCount = 0,
-            LastSeenUtc = DateTime.UtcNow
-        };
-
-        return Task.FromResult(ToDto(store.MemberProfiles[user.Id]));
-    }
-
-    public Task<bool> VerifyOtpAsync(VerifyOtpRequest request, CancellationToken cancellationToken)
-    {
-        var user = store.Users.Values.FirstOrDefault(x => x.Username.Equals(request.Username, StringComparison.OrdinalIgnoreCase));
-        if (user is null || user.PendingOtpExpiresUtc is null || user.PendingOtp != request.OtpCode)
-        {
-            return Task.FromResult(false);
-        }
-        if (user.PendingOtpExpiresUtc <= DateTime.UtcNow)
-        {
-            user.PendingOtp = null;
-            user.PendingOtpExpiresUtc = null;
-            return Task.FromResult(false);
-        }
-
-        user.IsOtpVerified = true;
+        var user = await accounts.GetUserByUsernameAsync(request.Username);
+        if (user?.PendingOtpExpiresUtc is null || user.PendingOtp != request.OtpCode) return false;
+        var verified = user.PendingOtpExpiresUtc > DateTime.UtcNow;
+        if (verified) user.IsOtpVerified = true;
         user.PendingOtp = null;
         user.PendingOtpExpiresUtc = null;
-        return Task.FromResult(true);
+        await accounts.UpdateUserAsync(user);
+        return verified;
     }
 
-    public Task<PendingOtpChallengeDto?> ResendOtpAsync(ResendOtpRequest request, CancellationToken cancellationToken)
+    public async Task<PendingOtpChallengeDto?> ResendOtpAsync(ResendOtpRequest request, CancellationToken cancellationToken)
     {
-        var user = store.Users.Values.FirstOrDefault(x => x.Username.Equals(request.Username, StringComparison.OrdinalIgnoreCase));
-        if (user is null)
-        {
-            return Task.FromResult<PendingOtpChallengeDto?>(null);
-        }
-
+        var user = await accounts.GetUserByUsernameAsync(request.Username);
+        if (user is null) return null;
         var challenge = CreateOtpChallenge();
         user.PendingOtp = challenge.OtpCode;
         user.PendingOtpExpiresUtc = challenge.ExpiresAtUtc;
-        return Task.FromResult<PendingOtpChallengeDto?>(challenge);
+        await accounts.UpdateUserAsync(user);
+        return challenge;
     }
 
-    public Task<MemberProfileDto> GetUserByIdAsync(Guid userId, CancellationToken cancellationToken)
+    public async Task<MemberProfileDto> GetUserByIdAsync(Guid userId, CancellationToken cancellationToken)
     {
-        if (!store.MemberProfiles.TryGetValue(userId, out var profile))
-        {
-            throw new KeyNotFoundException("User not found");
-        }
-
-        return Task.FromResult(ToDto(profile));
+        var profile = await accounts.GetProfileAsync(userId) ?? throw new KeyNotFoundException("User not found");
+        var user = await accounts.GetUserByIdAsync(userId);
+        return ToDto(profile, user?.Role ?? "player");
     }
 
-    public Task<IReadOnlyList<WalletLedgerEntryDto>> GetMemberHistoryAsync(Guid userId, CancellationToken cancellationToken)
-    {
-        var rows = store.Ledger
-            .Where(x => x.UserId == userId)
-            .OrderByDescending(x => x.CreatedUtc)
-            .Select(x => new WalletLedgerEntryDto(x.Id, x.Amount, x.BalanceAfter, x.Type, x.Reference, x.CreatedUtc))
+    public async Task<IReadOnlyList<WalletLedgerEntryDto>> GetMemberHistoryAsync(Guid userId, CancellationToken cancellationToken)
+        => (await accounts.GetWalletLedgerEntriesAsync(userId))
+            .Select(row => new WalletLedgerEntryDto(row.Id, row.Amount, row.BalanceAfter, row.Type, row.Reference, row.CreatedUtc))
             .ToArray();
 
-        return Task.FromResult<IReadOnlyList<WalletLedgerEntryDto>>(rows);
-    }
-
     public Task<WalletLedgerEntryDto> TransferBalanceAsync(Guid userId, UserTransactionRequest request, CancellationToken cancellationToken)
-    {
-        if (request.Amount <= 0) throw new InvalidOperationException("Transfer amount must be positive.");
-        ValidateMachineId(store, request.MachineId);
-        var reference = request.MachineId > 0 ? $"Machine_{request.MachineId}" : "TransferBalance";
-        return Task.FromResult(AdjustBalance(userId, request.Amount, "TransferBalance", reference));
-    }
-
+        => OperatorFundingRequired();
     public Task<WalletLedgerEntryDto> MoveWinToBalanceAsync(Guid userId, UserTransactionRequest request, CancellationToken cancellationToken)
-    {
-        if (request.Amount <= 0) throw new InvalidOperationException("Amount must be positive.");
-        ValidateMachineId(store, request.MachineId);
-        var reference = request.MachineId > 0 ? $"Machine_{request.MachineId}" : "Cashout";
-        return Task.FromResult(AdjustBalance(userId, request.Amount, "MoveWinToBalance", reference));
-    }
-
+        => OperatorFundingRequired();
     public Task<WalletLedgerEntryDto> UpdateCreditAsync(Guid userId, TransferRequest request, CancellationToken cancellationToken)
-    {
-        return Task.FromResult(AdjustCredit(userId, request.Amount, "UpdateCredit", request.Reference));
-    }
-
+        => OperatorFundingRequired();
     public Task<WalletLedgerEntryDto> DepositAsync(Guid userId, UserTransactionRequest request, CancellationToken cancellationToken)
-    {
-        if (request.Amount <= 0) throw new InvalidOperationException("Deposit amount must be positive.");
-        ValidateMachineId(store, request.MachineId);
-        var reference = request.MachineId > 0 ? $"Machine_{request.MachineId}" : "Deposit";
-        return Task.FromResult(AdjustCredit(userId, request.Amount, "Deposit", reference));
-    }
-
+        => OperatorFundingRequired();
     public Task<WalletLedgerEntryDto> WithdrawAsync(Guid userId, UserTransactionRequest request, CancellationToken cancellationToken)
-    {
-        if (request.Amount <= 0) throw new InvalidOperationException("Withdraw amount must be positive.");
-        if (!store.MemberProfiles.TryGetValue(userId, out var profile) || profile.Credit < request.Amount)
-        {
-            throw new InvalidOperationException("Insufficient credit.");
-        }
-        ValidateMachineId(store, request.MachineId);
-        var reference = request.MachineId > 0 ? $"Machine_{request.MachineId}" : "Withdraw";
-        return Task.FromResult(AdjustCredit(userId, -request.Amount, "Withdraw", reference));
-    }
-
+        => OperatorFundingRequired();
     public Task<WalletLedgerEntryDto> RechargeBonusAsync(Guid userId, decimal rechargeAmount, CancellationToken cancellationToken)
-    {
-        if (!store.MemberProfiles.TryGetValue(userId, out var profile))
-        {
-            throw new KeyNotFoundException("Profile not found");
-        }
+        => OperatorFundingRequired();
 
-        // Tiered bonus structure based on recharge amount
-        decimal bonusPercentage = rechargeAmount switch
-        {
-            >= 10_000_000 => 0.20m, // 20% bonus for 10M+
-            >= 5_000_000 => 0.15m,  // 15% bonus for 5M+
-            >= 1_000_000 => 0.10m,  // 10% bonus for 1M+
-            >= 500_000 => 0.05m,    // 5% bonus for 500K+
-            _ => 0m                 // No bonus for smaller amounts
-        };
-
-        var bonusAmount = rechargeAmount * bonusPercentage;
-        var totalAmount = rechargeAmount + bonusAmount;
-
-        profile.WalletBalance += totalAmount;
-        profile.BonusRechargeCount++;
-        profile.BonusDate = DateTime.UtcNow;
-
-        var row = new WalletLedgerEntry
-        {
-            UserId = userId,
-            Amount = totalAmount,
-            Type = "RechargeBonus",
-            Reference = $"Recharge: {rechargeAmount:N0}, Bonus: {bonusAmount:N0}",
-            BalanceAfter = profile.WalletBalance,
-            CreatedUtc = DateTime.UtcNow
-        };
-
-        store.Ledger.Add(row);
-        return Task.FromResult(new WalletLedgerEntryDto(row.Id, row.Amount, row.BalanceAfter, row.Type, row.Reference, row.CreatedUtc));
-    }
+    private static Task<WalletLedgerEntryDto> OperatorFundingRequired()
+        => throw new InvalidOperationException("Use a cabinet settlement or an authorized operator credit transaction");
 
     public Task LogoutAsync(string accessToken, CancellationToken cancellationToken)
     {
@@ -272,17 +133,24 @@ public sealed class AuthService(InMemoryDataStore store, ITokenService tokenServ
             throw new InvalidOperationException("Invalid or expired refresh token");
         }
 
-        if (!store.Users.TryGetValue(result.UserId, out var user))
-        {
-            throw new InvalidOperationException("User not found");
-        }
-
+        var user = await accounts.GetUserByIdAsync(result.UserId)
+            ?? throw new InvalidOperationException("User not found");
+        if (!user.IsActive) throw new InvalidOperationException("Account is inactive");
+        await RequireActiveAgentAsync(user);
         await tokenService.Revoke(request.RefreshToken, cancellationToken);
-
-        var access = tokenService.IssueToken(result.UserId, TimeSpan.FromHours(8), result.Role);
-        var refresh = tokenService.IssueToken(result.UserId, TimeSpan.FromDays(30), result.Role);
-        return new AuthTokens(access, refresh, DateTime.UtcNow.AddHours(8));
+        return IssueTokens(user);
     }
+
+    private async Task RequireActiveAgentAsync(User user)
+    {
+        if (user.Role.Equals("agent", StringComparison.OrdinalIgnoreCase)
+            && await accounts.GetAgentByUserIdAsync(user.Id) is not { IsActive: true })
+            throw new InvalidOperationException("Agent account is inactive");
+    }
+
+    private AuthTokens IssueTokens(User user)
+        => new(tokenService.IssueToken(user.Id, TimeSpan.FromHours(8), user.Role),
+            tokenService.IssueToken(user.Id, TimeSpan.FromDays(30), user.Role), DateTime.UtcNow.AddHours(8));
 
     private static PendingOtpChallengeDto CreateOtpChallenge()
         => new(GenerateOtpCode(), DateTime.UtcNow.AddMinutes(10));
@@ -316,65 +184,8 @@ public sealed class AuthService(InMemoryDataStore store, ITokenService tokenServ
             || value.StartsWith("$2b$", StringComparison.Ordinal)
             || value.StartsWith("$2y$", StringComparison.Ordinal);
 
-    private static void ValidateMachineId(InMemoryDataStore store, int machineId)
+    private static MemberProfileDto ToDto(MemberProfile profile, string role)
     {
-        if (machineId > 0 && !store.Machines.ContainsKey(machineId))
-        {
-            throw new KeyNotFoundException("Machine not found");
-        }
-    }
-
-    private WalletLedgerEntryDto AdjustBalance(Guid userId, decimal amount, string type, string reference)
-    {
-        if (!store.MemberProfiles.TryGetValue(userId, out var profile))
-        {
-            throw new KeyNotFoundException("Profile not found");
-        }
-
-        profile.WalletBalance += amount;
-        var row = new WalletLedgerEntry
-        {
-            UserId = userId,
-            Amount = amount,
-            Type = type,
-            Reference = reference,
-            BalanceAfter = profile.WalletBalance,
-            CreatedUtc = DateTime.UtcNow
-        };
-
-        store.Ledger.Add(row);
-        return new WalletLedgerEntryDto(row.Id, row.Amount, row.BalanceAfter, row.Type, row.Reference, row.CreatedUtc);
-    }
-
-    private WalletLedgerEntryDto AdjustCredit(Guid userId, decimal amount, string type, string reference)
-    {
-        if (!store.MemberProfiles.TryGetValue(userId, out var profile))
-        {
-            throw new KeyNotFoundException("Profile not found");
-        }
-
-        profile.Credit += amount;
-        var row = new WalletLedgerEntry
-        {
-            UserId = userId,
-            Amount = amount,
-            Type = type,
-            Reference = reference,
-            BalanceAfter = profile.Credit,
-            CreatedUtc = DateTime.UtcNow
-        };
-
-        store.Ledger.Add(row);
-        return new WalletLedgerEntryDto(row.Id, row.Amount, row.BalanceAfter, row.Type, row.Reference, row.CreatedUtc);
-    }
-
-    private MemberProfileDto ToDto(MemberProfile profile)
-    {
-        var role = "player";
-        if (store.Users.TryGetValue(profile.UserId, out var user))
-        {
-            role = user.Role;
-        }
         return new MemberProfileDto(
             profile.UserId, profile.Username, profile.DisplayName, profile.FullName,
             profile.Email, profile.PhoneNumber, profile.DateOfBirth,

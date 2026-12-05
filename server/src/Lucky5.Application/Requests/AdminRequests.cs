@@ -15,7 +15,8 @@ public sealed record AdminCreditRequest(
     [Required]
     [StringLength(100, MinimumLength = 3, ErrorMessage = "Reason must be between 3 and 100 characters.")]
     [RegularExpression(@"^[a-zA-Z0-9\s._\-()!]+$", ErrorMessage = "Reason must contain alphanumeric characters, spaces, or simple punctuation like dots, underscores, dashes, parens, exclamation.")]
-    string Reason);
+    string Reason,
+    Guid? RequestId = null);
 
 public sealed record AdminCreateUserRequest(
     [Required]
@@ -74,7 +75,7 @@ public sealed record BulkAssignAgentRequest(
     IReadOnlyList<Guid> UserIds,
 
     [Required]
-    int AgentId);
+    int? AgentId);
 
 public sealed record SetDoorStateRequest(
     DoorState DoorState);
@@ -85,4 +86,6 @@ public sealed record RechargeBonusRequest(
 
     [Required]
     [Range(0.01, 100000000.00, ErrorMessage = "Recharge amount must be between 0.01 and 100,000,000.")]
-    decimal RechargeAmount);
+    decimal RechargeAmount,
+    Guid RequestId,
+    [StringLength(100, MinimumLength = 3)] string Reason);

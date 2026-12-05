@@ -10,6 +10,7 @@ using Lucky5.Realtime;
 using Lucky5.Realtime.Services;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
+using OpenTelemetry.Metrics;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -28,7 +29,12 @@ var portValue = Environment.GetEnvironmentVariable("PORT")
 
 if (int.TryParse(portValue, out var port))
 {
-    builder.WebHost.ConfigureKestrel(options => options.ListenAnyIP(port));
+    var loopbackOnly = builder.Configuration.GetValue<bool>("Server:LoopbackOnly");
+    builder.WebHost.ConfigureKestrel(options =>
+    {
+        if (loopbackOnly) options.Listen(IPAddress.Loopback, port);
+        else options.ListenAnyIP(port);
+    });
 }
 
 if (!builder.Environment.IsDevelopment())
@@ -42,7 +48,13 @@ HostedQaConfiguration.Validate(builder.Configuration);
 
 builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
-builder.Services.AddSignalR();
+var signalR = builder.Services.AddSignalR();
+var signalRRedis = builder.Configuration.GetConnectionString("SignalR");
+if (!string.IsNullOrWhiteSpace(signalRRedis))
+{
+    signalR.AddStackExchangeRedis(signalRRedis,
+        options => options.Configuration.ChannelPrefix = StackExchange.Redis.RedisChannel.Literal("Lucky5"));
+}
 builder.Services.AddLucky5Realtime();
 builder.Services.AddCors(options =>
 {
@@ -73,6 +85,8 @@ builder.Services.AddCors(options =>
 });
 builder.Services.AddLucky5Infrastructure(builder.Configuration);
 builder.Services.AddLangfuseObservability(builder.Configuration, builder.Environment);
+if (!string.IsNullOrWhiteSpace(builder.Configuration["OTEL_EXPORTER_OTLP_ENDPOINT"]))
+    builder.Services.AddOpenTelemetry().WithMetrics(metrics => metrics.AddMeter("Lucky5.Cabinet").AddOtlpExporter());
 
 builder.Services.AddHealthChecks()
     .AddCheck("live", () => HealthCheckResult.Healthy("Application is running"));
@@ -90,13 +104,13 @@ app.Use(async (context, next) =>
     {
         await next();
     }
-    catch (Exception ex)
+    catch (Exception ex) when (!context.Response.HasStarted)
     {
         var (status, message) = ex switch
         {
             UnauthorizedAccessException => (HttpStatusCode.Unauthorized, ex.Message),
             KeyNotFoundException => (HttpStatusCode.NotFound, ex.Message),
-            InvalidOperationException => (HttpStatusCode.BadRequest, ex.Message),
+            InvalidOperationException or ArgumentException => (HttpStatusCode.BadRequest, ex.Message),
             _ => (HttpStatusCode.InternalServerError, "Unexpected server error")
         };
 
@@ -107,6 +121,27 @@ app.Use(async (context, next) =>
             context.Request.Path,
             (int)status,
             context.TraceIdentifier);
+
+        if ((context.Request.Path.StartsWithSegments("/api/admin", StringComparison.OrdinalIgnoreCase)
+                || context.Request.Path.StartsWithSegments("/api/agent", StringComparison.OrdinalIgnoreCase))
+            && Guid.TryParse(context.User.FindFirstValue(ClaimTypes.NameIdentifier), out var actor))
+        {
+            try
+            {
+                await using var auditScope = context.RequestServices.CreateAsyncScope();
+                var audit = auditScope.ServiceProvider.GetRequiredService<IAdminAuditService>();
+                var route = (context.GetEndpoint() as RouteEndpoint)?.RoutePattern.RawText ?? "operator";
+                await audit.AppendAsync(new AdminAuditWriteDto(actor, context.User.FindFirstValue(ClaimTypes.Role) ?? "unknown",
+                    "operator.request", "route", route,
+                    Outcome: ex is UnauthorizedAccessException ? "denied" : "failed",
+                    Metadata: new Dictionary<string, string> { ["method"] = context.Request.Method, ["status"] = ((int)status).ToString() }),
+                    context.RequestAborted);
+            }
+            catch (Exception auditError)
+            {
+                app.Logger.LogWarning(auditError, "Could not record an operator request failure ({TraceId})", context.TraceIdentifier);
+            }
+        }
 
         context.Response.StatusCode = (int)status;
         context.Response.ContentType = "application/json";
@@ -139,6 +174,16 @@ app.Use(async (context, next) =>
         var result = await tokenService.ValidateTokenAsync(accessToken, context.RequestAborted);
         if (result.IsValid)
         {
+            var accounts = context.RequestServices.GetRequiredService<Lucky5.Application.Interfaces.IDataStore>();
+            var account = await accounts.GetUserByIdAsync(result.UserId);
+            if (account is not { IsActive: true }
+                || !account.Role.Equals(result.Role, StringComparison.OrdinalIgnoreCase)
+                || (account.Role.Equals("agent", StringComparison.OrdinalIgnoreCase)
+                    && await accounts.GetAgentByUserIdAsync(account.Id) is not { IsActive: true }))
+            {
+                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                return;
+            }
             var claims = new[]
             {
                 new Claim(ClaimTypes.NameIdentifier, result.UserId.ToString()),

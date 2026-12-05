@@ -18,4 +18,5 @@ public sealed record MachineListingDto(
     bool IsOccupied = false,
     DateTime? ReservedUntilUtc = null,
     int IdleSecondsRemaining = 0,
-    int SpectatorCount = 0);
+    int SpectatorCount = 0,
+    decimal CloseThreshold = 0m);

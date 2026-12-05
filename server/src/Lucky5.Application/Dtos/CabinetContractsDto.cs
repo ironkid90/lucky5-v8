@@ -71,7 +71,9 @@ public sealed record CabinetMachineStateDto(
     string FirstRechargeBonus,
     [property: JsonPropertyName("second_recharge_bonus")]
     string SecondRechargeBonus,
-    IReadOnlyDictionary<string, decimal> Paytable);
+    IReadOnlyDictionary<string, decimal> Paytable,
+    [property: JsonPropertyName("bet_increment")] string BetIncrement = "100",
+    [property: JsonPropertyName("close_threshold")] string CloseThreshold = "0");
 
 public sealed record CabinetVariantRefDto(
     [property: JsonPropertyName("variant_id")]
@@ -170,7 +172,9 @@ public sealed record CabinetCreditsDto(
     [property: JsonPropertyName("reservation_id"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     Guid? ReservationId = null,
     [property: JsonPropertyName("reservation_expires_utc"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    DateTime? ReservationExpiresUtc = null);
+    DateTime? ReservationExpiresUtc = null,
+    [property: JsonPropertyName("last_played_stake")]
+    string LastPlayedStake = "0");
 
 public sealed record CabinetJackpotDto(
     [property: JsonPropertyName("full_house")]
@@ -310,7 +314,9 @@ public sealed record CabinetCommandResultDto(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     CabinetEventDto? Event = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    CabinetCommandErrorDto? Error = null);
+    CabinetCommandErrorDto? Error = null,
+    [property: JsonPropertyName("action_result"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    object? ActionResult = null);
 
 public sealed record CabinetCommandErrorDto(
     string Code,

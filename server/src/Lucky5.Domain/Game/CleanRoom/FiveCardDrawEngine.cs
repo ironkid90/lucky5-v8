@@ -347,6 +347,10 @@ public static class FiveCardDrawEngine
 		return descending;
 	}
 
+    public static bool IsKentDeal(IReadOnlyList<CleanRoomCard> cards)
+        => cards.Count == 5 && EvaluateHand(cards).Category == HandCategory.Straight
+            && (IsSequentialBoard(cards) || cards.Select(card => card.Rank).SequenceEqual(new[] { 14, 2, 3, 4, 5 }));
+
 	private static (bool IsStraight, int HighCard) DetectStraight(IEnumerable<int> ranks)
 	{
 		var uniqueRanks = ranks

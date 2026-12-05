@@ -104,7 +104,8 @@ jobs:
   deploy:
     name: Deploy to Azure Container Apps
     needs: test
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && needs.test.outputs.runtime == 'true')
+    # Keep push and pull-request validation; release only after an explicit dispatch.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
       contents: 'read'

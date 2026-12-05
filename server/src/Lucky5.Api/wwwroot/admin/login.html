@@ -14,7 +14,7 @@
                 <span class="admin-login-brand-mark">L5</span>
                 <h1 class="admin-login-title">Lucky5 Admin</h1>
             </div>
-            <p class="admin-login-subtitle">Back-office dashboard &mdash; sign in with your admin account.</p>
+            <p class="admin-login-subtitle">Back-office dashboard &mdash; sign in with your operator account.</p>
 
             <div class="admin-login-error" id="admin-login-error" role="alert"></div>
 
@@ -63,8 +63,8 @@
             var existingSession = window.AdminSession && window.AdminSession.isValid() ? window.AdminSession.get() : null;
             var existingRole = existingSession && existingSession.profile && existingSession.profile.role
                 ? String(existingSession.profile.role).toLowerCase() : '';
-            if (existingSession && existingRole === 'admin') {
-                window.location.href = 'index.html';
+            if (existingSession && ['admin', 'agent'].includes(existingRole)) {
+                window.location.href = existingRole === 'agent' ? 'agents.html' : 'index.html';
                 return;
             }
 
@@ -108,8 +108,8 @@
                         }
 
                         var roleLower = role ? String(role).toLowerCase() : '';
-                        if (roleLower !== 'admin') {
-                            throw new Error('This account does not have admin access.');
+                        if (!['admin', 'agent'].includes(roleLower)) {
+                            throw new Error('This account does not have operator access.');
                         }
 
                         window.AdminSession.set({
@@ -118,7 +118,7 @@
                             profile: profile
                         });
 
-                        window.location.href = 'index.html';
+                        window.location.href = roleLower === 'agent' ? 'agents.html' : 'index.html';
                     })
                     .catch(function (error) {
                         setError((error && error.message) || 'Login failed. Please try again.');

@@ -7,4 +7,6 @@ public sealed record AgentDto(
     string PhoneNumber,
     bool IsActive,
     decimal CreditPool,
-    DateTime CreatedUtc);
+    DateTime CreatedUtc,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string? InitialPassword = null);

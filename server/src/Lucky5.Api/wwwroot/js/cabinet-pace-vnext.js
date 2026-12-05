@@ -243,6 +243,30 @@ window.CabinetPace = (function () {
         });
     }
 
+    function shuffleCard(frame, replaceFace, cycleTicks, flipTicks) {
+        const clock = window.CabinetClock;
+        const start = clock.getTickCount();
+        const cycle = Math.max(4, Math.trunc(Number(cycleTicks)) || 8);
+        const flip = Math.min(Math.floor((cycle - 1) / 2), Math.max(1, Math.trunc(Number(flipTicks)) || 2));
+        const faceTicks = cycle - 2 * flip;
+        const hiddenTick = faceTicks + flip;
+        replaceFace();
+
+        function advance(tick) {
+            const position = (tick - start) % cycle;
+            if (position === hiddenTick) replaceFace();
+            const angle = position < faceTicks ? 0
+                : 90 * Math.min(position - faceTicks, cycle - position) / flip;
+            frame.style.setProperty('--du-shuffle-angle', angle + 'deg');
+        }
+
+        clock.registerHandler(advance);
+        return () => {
+            clock.unregisterHandler(advance);
+            frame.style.removeProperty('--du-shuffle-angle');
+        };
+    }
+
     function stopAll() {
         _timers.forEach((id) => {
             if (typeof id.cancel === 'function') {
@@ -263,6 +287,7 @@ window.CabinetPace = (function () {
         fillJackpot,
         flashLucky5,
         animateJackpotCounters,
+        shuffleCard,
         stopAll,
     };
 

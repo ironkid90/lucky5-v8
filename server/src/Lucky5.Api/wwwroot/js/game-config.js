@@ -85,20 +85,18 @@ const GAME_CONFIG = Object.freeze({
         get drawStaggerMs()      { return Math.round(this.drawStaggerFrames    * 1000 / 60); },
         get drawRevealStartMs()  { return Math.round(this.drawRevealStartFrames * 1000 / 60); },
 
-        // Double-up: shuffle animation
-        // Classic arcade reel shuffle cadence — 30ms per frame swap (VSYNC-locked
-        // to ~2 ticks @ 60Hz) for a rapid blur effect that still reads as a reel.
-        shuffleFrameMs:         30, // 30ms per frame swap for classic DU shuffle blur
+        // Double-up reel and reveal at 60 cabinet ticks per second.
+        shuffleCycleTicks:       8, // 133ms between faces
+        shuffleFlipTicks:        2, // two ticks each for closing and opening
+        duRevealTicks:          15, // 250ms between the response and challenger
+        duWinHoldTicks:         54, // 900ms before the next slot
+        duLossHoldTicks:        90, // 1500ms to read the losing card
+        duProtectedSwitchTicks: 30, // 500ms for the switched 5♠ flash
 
         // Bet Ramp timing
         betRampTickMs:         50,  // 50ms per step tick
         betRampStep:          100,  // 100 credits per step
         betRampSettleMs:      200,  // 200ms settle after ramp completes
-
-        // Double-up: reveal sequence
-        duRevealDelayMs:      150,  // wait after server responds before showing challenger card
-        duWinHoldMs:          900,  // show WIN message before advancing the trail (player sees the win)
-        duStaggerPerCardMs:   80,  // stagger between cards on a fresh DU page
 
         // Win collection / drain-to-credits
         //   Duration scales with amount: ~1.5s at 500K, ~60s at 40M.
@@ -118,7 +116,6 @@ const GAME_CONFIG = Object.freeze({
         winToDoubleUpDelayMs: 800,   // delay before auto-entering DU mode after a win
 
         // Double-up exit delays
-        exitDuLoseMs:         1000,  // delay before exiting DU after a loss (no siphon)
         exitDuCatchMs:        1200,  // delay before exiting DU after a network error
 
         // Double-up loss siphon: brief pause to show losing card before drain starts

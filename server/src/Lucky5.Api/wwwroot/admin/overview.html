@@ -103,6 +103,21 @@
                     </div>
                 </div>
 
+                <form class="admin-form-row" id="audit-filters">
+                    <label>Operation <input class="admin-input" name="action" placeholder="credit.transfer" /></label>
+                    <label>Actor ID <input class="admin-input" name="actorId" /></label>
+                    <label>Target ID <input class="admin-input" name="targetId" /></label>
+                    <label>Machine <input class="admin-input" type="number" min="1" name="machineId" /></label>
+                    <label>Outcome <select class="admin-select" name="outcome">
+                        <option value="">All</option><option>succeeded</option><option>denied</option><option>failed</option>
+                    </select></label>
+                    <label>From (UTC) <input class="admin-input" type="date" name="from" /></label>
+                    <label>Through (UTC) <input class="admin-input" type="date" name="until" /></label>
+                    <button class="admin-btn" type="submit">Filter</button>
+                    <button class="admin-btn" type="button" id="audit-next" disabled>Older entries</button>
+                    <button class="admin-btn" type="button" id="audit-export">Export CSV</button>
+                </form>
+
                 <div id="overview-audit-section">
                     <div class="admin-loading-state" id="audit-loading">
                         <span class="admin-spinner"></span> Loading audit log…
@@ -351,26 +366,69 @@
                 });
             }
 
+            var auditFilters = document.getElementById('audit-filters');
+            var auditNext = document.getElementById('audit-next');
+            var beforeSequence = 0;
+            var oldestSequence = 0;
+            var auditLoad = 0;
+
+            function readAuditFilters() {
+                var filters = Object.fromEntries([...new FormData(auditFilters)].filter(([, value]) => value));
+                if (filters.from) filters.from += 'T00:00:00Z';
+                if (filters.until) {
+                    var end = new Date(filters.until + 'T00:00:00Z');
+                    end.setUTCDate(end.getUTCDate() + 1);
+                    filters.until = end.toISOString();
+                }
+                if (beforeSequence) filters.beforeSequence = beforeSequence;
+                return filters;
+            }
+
             function loadAudit() {
+                var request = ++auditLoad;
                 var take = parseInt(auditTake.value, 10) || 50;
                 auditLoading.style.display = 'flex';
                 auditError.style.display = 'none';
                 auditTableWrap.style.display = 'none';
-
-                window.AdminApi.listAudit(take).then(function (data) {
+                auditNext.disabled = true;
+                window.AdminApi.listAudit(take, readAuditFilters()).then(function (data) {
+                    if (request !== auditLoad) return;
+                    oldestSequence = data.at(-1)?.sequenceNumber;
+                    auditNext.disabled = data.length < take;
                     renderAudit(data);
                 }).catch(function (err) {
-                    showError(auditError, err && err.message ? err.message : 'Failed to load audit log.');
+                    if (request !== auditLoad) return;
+                    showError(auditError, err.message);
                     auditLoading.style.display = 'none';
                 });
             }
 
-            if (auditRefresh) {
-                auditRefresh.addEventListener('click', loadAudit);
+            function refreshAudit(event) {
+                event?.preventDefault();
+                beforeSequence = 0;
+                loadAudit();
             }
-            if (auditTake) {
-                auditTake.addEventListener('change', loadAudit);
-            }
+
+            auditRefresh.addEventListener('click', refreshAudit);
+            auditTake.addEventListener('change', refreshAudit);
+            auditFilters.addEventListener('submit', refreshAudit);
+            auditNext.addEventListener('click', function () {
+                beforeSequence = oldestSequence;
+                loadAudit();
+            });
+            document.getElementById('audit-export').addEventListener('click', async function () {
+                try {
+                    var file = await window.AdminApi.exportAudit(readAuditFilters());
+                    var url = URL.createObjectURL(file);
+                    var link = document.createElement('a');
+                    link.href = url;
+                    link.download = 'lucky5-audit.csv';
+                    link.click();
+                    setTimeout(() => URL.revokeObjectURL(url), 1000);
+                } catch (error) {
+                    showError(auditError, error.message);
+                }
+            });
 
             var ths = auditTableWrap ? auditTableWrap.querySelectorAll('th[data-sort]') : [];
             for (var t = 0; t < ths.length; t++) {

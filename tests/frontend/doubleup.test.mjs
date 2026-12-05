@@ -19,18 +19,22 @@ function runtime() {
         console, pending, requests, image,
         gameState: 'doubleup', _actionLock: false, jackpotDrainActive: false,
         duSwitchesRemaining: 2, roundId: 'round-fixture', duDealerCard: { code: '7H' },
-        duCardTrail: [], duCallToken: null, shuffleTickHandler: null,
+        duCardTrail: [], duCallToken: null, stopFallbackShuffle: null,
         winAmount: 100, currentHandRank: 'TwoPair', duHighlightHandRank: null,
         duBoardBonusAmount: 0, CARD_BACK_SRC: 'back', T: {},
         GAME_CONFIG: { api: { duSwitch: '/switch', duGuess: '/guess' } },
         document: { querySelector: () => image, getElementById: () => null },
-        CabinetClock: { unregisterHandler() {}, cancelNamespace() {}, delayMs: (_, cb) => pending.push(cb) },
+        CabinetClock: { unregisterHandler() {}, cancelNamespace() {}, delayMs: (_, cb) => pending.push(cb), delayTicks: (_, cb) => pending.push(cb) },
         CabinetState: { locked: false, setPresentationLocked(v) { this.locked = v; } },
         cardImagePath: card => `generated:${card.code}`,
         apiCall: async (method, url, body) => {
             requests.push({ method, url, body });
             return { status: 'Win', currentAmount: 200, switchesRemaining: 1,
                 dealerCard: { code: '9H' }, challengerCard: { code: '9H' }, cardTrail: [] };
+        },
+        playCabinetAction(kind, body) {
+            return c.apiCall('POST', kind === 'double_up_switch' ? '/switch' : '/guess',
+                { roundId: body.round_id, guess: body.guess });
         },
         syncDoubleUpPanelState(result) { c.duSwitchesRemaining = result.switchesRemaining; },
         syncDoubleUpTrailFromServer: trail => trail,
@@ -47,10 +51,16 @@ function runtime() {
     return c;
 }
 
-test('stopShuffle uses the existing card resolver without an undefined global', () => {
+test('stopShuffle pauses the stage and cancels the fallback when active', () => {
     const c = runtime();
-    c.stopShuffle({ code: '5S' });
-    assert.equal(c.image.src, 'generated:5S');
+    let stagePauses = 0;
+    let cancelled = 0;
+    c.CabinetStage = { pauseDoubleUpShuffle() { stagePauses++; } };
+    c.stopFallbackShuffle = () => { cancelled++; };
+    c.stopShuffle();
+    c.stopShuffle();
+    assert.equal(stagePauses, 2);
+    assert.equal(cancelled, 1);
 });
 
 for (const guess of ['Big', 'Small']) {
