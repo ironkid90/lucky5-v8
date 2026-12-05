@@ -195,7 +195,7 @@ window.CabinetPace = (function () {
 
     /* ── flashLucky5 ─────────────────────────────────────────────────────── */
     /**
-     * Brief white/gold screen flash + banner flicker. Non-blocking.
+     * Brief white/gold screen flash. Non-blocking.
      */
     function flashLucky5() {
         const flashEl = document.getElementById('lucky5-flash');
@@ -207,13 +207,6 @@ window.CabinetPace = (function () {
             _setTimer(() => flashEl.classList.remove('active'), Math.max(80, _safeNumber(_config.lucky5ActiveMs)));
         }
 
-        const banner = document.getElementById('lucky5-banner');
-        if (banner) {
-            banner.classList.add('banner-flicker');
-            _setTimer(() => banner.classList.remove('banner-flicker'), 700);
-        }
-
-        // Also trigger stage glow/banner
         if (window.CabinetStage && window.CabinetStage.showLucky5Active) {
             window.CabinetStage.showLucky5Active();
         }

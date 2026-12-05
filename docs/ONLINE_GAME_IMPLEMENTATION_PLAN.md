@@ -19,6 +19,10 @@ Read the [gameplay reference](LUCKY5_AUTHORITATIVE_GAMEPLAY_REFERENCE.md), [mach
 
 The [verification guide](ONLINE_GAME_VERIFICATION.md) records implementation checks, the balance comparison and open release gates.
 
+## Cabinet visual fidelity milestone
+
+Complete the cabinet display pass before taking up the remaining release gates. Use scalable labels and numerals, distinct wager and payout colors, and legible, tactile controls. Verify that an eligible SWITCH places a durable red status below the paytable, that reloading restores it from the server, and that settling clears it. Keep the funded browser journeys and cabinet clock regressions in the verification run. [Design, findings and device QA](CABINET_VISUAL_FIDELITY.md)
+
 ## Evidence at the baseline
 
 | Finding | Evidence and engineering implication |
