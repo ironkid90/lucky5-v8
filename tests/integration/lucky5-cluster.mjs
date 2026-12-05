@@ -121,6 +121,14 @@ async function verifyCluster() {
         assert.equal(Number(deposited.snapshot.credits.machine_credits), 2500);
 
         const reserved = await api(1, commandPath, playerToken, command('reserve_stake', deposited.snapshot, { bet_amount: 2500 }));
+        const detailsPath = 'Admin/users/' + player.userId + '/detail';
+        const reservedReport = (await api(0, detailsPath, admin)).machineCreditReconciliation;
+        assert.equal(reservedReport.cashIn, 2500);
+        assert.equal(reservedReport.expectedCredits, 2500);
+        assert.equal(reservedReport.availableCredits, 0);
+        assert.equal(reservedReport.reservedStake, 2500);
+        assert.equal(reservedReport.difference, 0);
+        await api(1, detailsPath, agent.token, undefined, 401);
         await seated.waitForFunction(version => window.fixtureEvents.some(snapshot => snapshot.state_version === version
             && 'wallet_balance' in snapshot.credits), reserved.state_version, { timeout: 15000 });
         await contender.evaluate(id => window.fixtureHub.invoke('JoinMachineAsSpectator', id), machine);
@@ -153,6 +161,13 @@ async function verifyCluster() {
         assert.equal((await api(1, snapshotPath, playerToken)).hand.round_id, restored.hand.round_id);
         await rejoined.evaluate(id => window.fixtureHub.invoke('LeaveMachine', id), machine);
         assert.equal((await api(0, snapshotPath, playerToken)).game_state, 'idle');
+        const settledReport = (await api(1, detailsPath, admin)).machineCreditReconciliation;
+        assert.equal(settledReport.dealWagers, 2500);
+        assert.equal(settledReport.drawAntes, 0);
+        assert.equal(settledReport.cashOut, settledReport.settledAwards);
+        assert.equal(settledReport.pendingAwards, 0);
+        assert.equal(settledReport.expectedCredits, 0);
+        assert.equal(settledReport.difference, 0);
 
         const receiptPath = 'Agent/' + agent.id + '/credits?requestId=' + funding.requestId + '&playerId=' + player.userId;
         const matched = await api(0, receiptPath, agent.token);
@@ -203,7 +218,14 @@ async function verifyCluster() {
         await adminPage.getByRole('button', { name: 'Export statement' }).click();
         assert.equal((await downloaded).suggestedFilename(), 'lucky5-credit-statement.csv');
 
-        console.log('Two API nodes passed pool accounting, scope, deposit deduplication, seat reconnect, notification, forced settlement, reassignment history and browser statement export.');
+        await adminPage.goto(new URL('/admin/users.html', roots[0]).href);
+        await adminPage.getByRole('row').filter({ hasText: player.username }).getByRole('button', { name: 'View', exact: true }).click();
+        const reconciliation = adminPage.getByRole('region', { name: 'Machine credit reconciliation' });
+        await reconciliation.getByRole('heading', { name: 'Machine credit reconciliation' }).waitFor();
+        assert.equal(await reconciliation.getByRole('row', { name: /DEAL wagers/ }).getByRole('cell').innerText(), (2500).toLocaleString());
+        assert.equal(await reconciliation.getByRole('row', { name: /Difference/ }).getByRole('cell').innerText(), '0');
+
+        console.log('Two API nodes passed pool accounting, machine credit reconciliation, scope, deposit deduplication, seat reconnect, notification, forced settlement, reassignment history and browser statement export.');
         if (processes) console.log('Killed API A after DEAL committed and before the client received the reply. API B replayed the receipt and restarted API A recovered the same hand.');
     } finally {
         await browser.close();

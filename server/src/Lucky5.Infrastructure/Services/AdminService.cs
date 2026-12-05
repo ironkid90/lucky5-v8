@@ -193,20 +193,27 @@ public sealed class AdminService(InMemoryDataStore store, PersistenceStore? pers
             user.Email, user.FullName, agentId, agent?.Name, user.IsActive);
     }
 
-    public async Task<AdminUserDetailDto> GetUserDetailAsync(Guid userId, CancellationToken cancellationToken)
+    public Task<AdminUserDetailDto> GetUserDetailAsync(Guid userId, CancellationToken cancellationToken)
+        => accounts.ExecuteAtomicallyAsync(async () =>
     {
         var user = await RequireUserAsync(userId);
         var profile = await accounts.GetProfileAsync(userId);
-        var recentLedger = (await accounts.GetWalletLedgerEntriesAsync(userId)).Take(25).Select(ToWalletLedgerDto).ToArray();
+        var ledger = await accounts.GetWalletLedgerEntriesAsync(userId);
         var machines = (await accounts.GetMachinesAsync()).ToDictionary(machine => machine.Id, machine => machine.Name);
-        var sessions = (await accounts.GetAllMachineSessionsAsync()).Where(session => session.UserId == userId)
-            .OrderByDescending(session => session.LastUpdatedUtc)
-            .Select(session => ToAdminUserSessionDto(session, machines.GetValueOrDefault(session.MachineId, ""))).ToArray();
-        var activeRounds = (await accounts.ListRoundsAsync(userId)).Where(IsRoundRecoverable)
-            .OrderByDescending(round => round.CreatedUtc)
-            .Select(round => ToAdminActiveRoundDto(round, machines.GetValueOrDefault(round.MachineId, ""), user.Username)).ToArray();
+        var sessions = (await accounts.GetAllMachineSessionsAsync()).Where(session => session.UserId == userId).ToArray();
+        var activeRounds = (await accounts.ListRoundsAsync(userId)).Where(IsRoundRecoverable).ToArray();
+        var amountsByType = ledger.ToLookup(entry => entry.Type, entry => entry.Amount);
+        var reconciliation = new AdminMachineCreditReconciliationDto(
+            CashIn: -amountsByType["MachineCashIn"].Sum(),
+            CashOut: amountsByType["MachineCashOut"].Sum(),
+            DealWagers: -amountsByType["Bet"].Sum(),
+            DrawAntes: -amountsByType["DrawBet"].Sum(),
+            SettledAwards: amountsByType["Cashout"].Sum() + amountsByType["TakeHalf"].Sum() + amountsByType["DoubleUpCashout"].Sum(),
+            AvailableCredits: sessions.Sum(session => session.MachineCredits),
+            ReservedStake: sessions.Sum(session => session.ReservedStake),
+            PendingAwards: activeRounds.Sum(round => round.OutstandingAward));
 
-        var detail = new AdminUserDetailDto(
+        return new AdminUserDetailDto(
             User: await ProjectUserAsync(user),
             Email: profile?.Email ?? user.Email,
             FullName: profile?.FullName ?? user.FullName,
@@ -218,12 +225,13 @@ public sealed class AdminService(InMemoryDataStore store, PersistenceStore? pers
             BonusRechargeCount: profile?.BonusRechargeCount ?? 0,
             SessionNetLoss: profile?.SessionNetLoss ?? 0m,
             TotalWins: profile?.TotalWins ?? 0,
-            RecentLedger: recentLedger,
-            Sessions: sessions,
-            ActiveRounds: activeRounds);
-
-        return detail;
-    }
+            RecentLedger: ledger.Take(25).Select(ToWalletLedgerDto).ToArray(),
+            Sessions: sessions.OrderByDescending(session => session.LastUpdatedUtc)
+                .Select(session => ToAdminUserSessionDto(session, machines.GetValueOrDefault(session.MachineId, ""))).ToArray(),
+            ActiveRounds: activeRounds.OrderByDescending(round => round.CreatedUtc)
+                .Select(round => ToAdminActiveRoundDto(round, machines.GetValueOrDefault(round.MachineId, ""), user.Username)).ToArray(),
+            MachineCreditReconciliation: reconciliation);
+    }, cancellationToken);
 
     public async Task<IReadOnlyList<AdminMachineDto>> ListMachinesAsync(CancellationToken cancellationToken)
     {

@@ -1112,11 +1112,39 @@ public static class GameServiceRegressionTests
 			userDetail.RecentLedger.Count == 1 && userDetail.Sessions.Count == 1 && userDetail.ActiveRounds.Count == 1);
 		Assert(
 			failures,
+			"Reconciliation should surface missing machine history and exclude unrelated wallet entries.",
+			userDetail.MachineCreditReconciliation.ExpectedCredits == 0m
+			&& userDetail.MachineCreditReconciliation.AvailableCredits == 300_000m
+			&& userDetail.MachineCreditReconciliation.Difference == 300_000m);
+		Assert(
+			failures,
 			"Admin machine detail should include ledger totals, active rounds, and cabinet devices.",
 			machineDetail.CapitalIn == 500_000m
 			&& machineDetail.CapitalOut == 250_000m
 			&& machineDetail.ActiveRounds.Count == 1
 			&& machineDetail.CabinetDevices.Count == 1);
+
+		(string Type, decimal Amount)[] history =
+		[
+			("MachineCashIn", -350_000m), ("MachineCashOut", 51_000m),
+			("Bet", -5_000m), ("DrawBet", -1_500m), ("TakeHalf", 2_500m), ("Cashout", 5_000m)
+		];
+		foreach (var entry in history)
+			store.Ledger.Add(new WalletLedgerEntry { UserId = userId, Type = entry.Type, Amount = entry.Amount });
+
+		session.MachineCredits -= 100m;
+		session.ReservedStake = 100m;
+		var pending = store.ActiveRounds.Values.Single(round => round.UserId == userId);
+		pending.IsCompleted = true;
+		pending.WinAmount = 12_500m;
+		pending.SettledAmount = 2_500m;
+		var reconciled = (await adminService.GetUserDetailAsync(userId, CancellationToken.None)).MachineCreditReconciliation;
+		Assert(
+			failures,
+			"Machine credit reconciliation should include partial antes and settled awards, and distinguish reserved credits from pending awards.",
+			reconciled.DealWagers == 5_000m && reconciled.DrawAntes == 1_500m && reconciled.SettledAwards == 7_500m
+			&& reconciled.AvailableCredits == 299_900m && reconciled.ReservedStake == 100m && reconciled.PendingAwards == 10_000m
+			&& reconciled.ExpectedCredits == 300_000m && reconciled.Difference == 0m);
 	}
 
 	private static async Task AdminResetAllowsClosedSessionsWithoutActiveRoundsAsync(List<string> failures)
