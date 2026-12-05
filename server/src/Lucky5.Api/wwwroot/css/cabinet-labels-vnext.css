@@ -98,22 +98,6 @@
 #credits.credit-val span { color: #00ff44; }
 #stake-display.stake-val span { color: #ffcc00; }
 
-/* LUCKY5 LABEL BAND */
-#lucky5-banner {
-    color: #00ff44;
-    font-size: 0.85cqh;
-    letter-spacing: 0.21cqh;
-    text-align: center;
-    visibility: hidden;
-    opacity: 0;
-}
-
-#lucky5-banner.active {
-    visibility: visible;
-    opacity: 1;
-    /* Clean steady glow — no flicker. Handled by cabinet-v8-realism.css */
-}
-
 /* WIN AMOUNT */
 #win-amount-display {
     text-align: center;

@@ -31,5 +31,10 @@ await Task.Delay(Timeout.InfiniteTimeSpan);
 
 sealed class FixtureEntropy : IEntropyGenerator
 {
-    public ulong CreateSeed(Guid userId, int machineId, decimal betAmount, MachineLedgerState ledger) => machineId == 3 ? 1UL : 2UL;
+    public ulong CreateSeed(Guid userId, int machineId, decimal betAmount, MachineLedgerState ledger) => (machineId, betAmount) switch
+    {
+        (3, 10_000m) => 594UL, // The second VIP hand hits 5S on the first switch.
+        (3, _) => 1UL,
+        _ => 2UL
+    };
 }

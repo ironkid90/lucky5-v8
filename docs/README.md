@@ -12,6 +12,7 @@ Single delivery path: web-native cabinet served by the ASP.NET host at `http://l
 - [LUCKY5_AUTHORITATIVE_GAMEPLAY_REFERENCE.md](LUCKY5_AUTHORITATIVE_GAMEPLAY_REFERENCE.md) — gameplay and presentation rules the cabinet must honor
 - [MACHINE_BEHAVIOR_REFERENCE.md](MACHINE_BEHAVIOR_REFERENCE.md) — machine state machine, double-up flow, idle/attract behavior
 - [GAME_FEEL_REFERENCE.md](GAME_FEEL_REFERENCE.md) — visual feel, pacing, button colors, cabinet proportions
+- [CABINET_VISUAL_FIDELITY.md](CABINET_VISUAL_FIDELITY.md) — current cabinet display, Lucky5 status, and browser and phone checks
 - [WEB_NATIVE_STRATEGY.md](WEB_NATIVE_STRATEGY.md) — why v8 exists, what carried over from v7, what was intentionally dropped
 - [CABINET_VARIANT_ARCHITECTURE.md](CABINET_VARIANT_ARCHITECTURE.md) — variant engine architecture, config-driven game-feel knobs
 - [assets/lucky5-cabinet-assets.md](assets/lucky5-cabinet-assets.md) — card/button asset notes and carry-forward constraints

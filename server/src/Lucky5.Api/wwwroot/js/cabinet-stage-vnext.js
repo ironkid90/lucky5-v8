@@ -796,7 +796,7 @@ window.CabinetStage = (function () {
         const btn = _holdBtn(slotIndex);
         if (btn) {
             btn.classList.toggle('active', isHeld);
-            btn.setAttribute('aria-label', isHeld ? 'HOLD ON' : 'HOLD OFF');
+            if (!btn.classList.contains('fh-target')) btn.setAttribute('aria-pressed', String(isHeld));
             btn.title = isHeld ? 'HOLD' : '';
         }
     }
@@ -873,17 +873,12 @@ window.CabinetStage = (function () {
     }
 
     function showLucky5Active() {
-        const banner = document.getElementById('lucky5-banner');
         const flash = document.getElementById('lucky5-flash');
         const currentToken = {};
         _lucky5Token = currentToken;
 
         const durationFrames = Math.max(12, Math.round((Number(_config.lucky5ActiveMs) || 1000) / (1000/60)));
         
-        if (banner) {
-            banner.classList.add('active');
-        }
-
         if (flash) {
             void flash.offsetWidth;
             flash.classList.add('active');
@@ -895,10 +890,6 @@ window.CabinetStage = (function () {
 
         window.CabinetClock.delayTicks(durationFrames, () => {
             if (_lucky5Token !== currentToken) return;
-
-            if (banner) {
-                banner.classList.remove('active');
-            }
 
             if (flash) {
                 flash.classList.remove('active');

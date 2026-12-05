@@ -9,6 +9,7 @@ Start with the symptom, choose a row below, and follow the links into the implem
 | A seat, input or displayed balance changes after reconnect | [Realtime recovery](../../.agents/skills/lucky5-realtime-recovery/SKILL.md) |
 | Player transfer, pool adjustment, assignment or audit | [Operator accounts](../../.agents/skills/lucky5-operator-accounts/SKILL.md) |
 | Desktop or Android Chrome journey, input or animation | [Browser QA](../../.agents/skills/lucky5-browser-qa/SKILL.md) |
+| Paytable, controls, typography or the protection status | [Cabinet visual fidelity](../CABINET_VISUAL_FIDELITY.md) |
 | State durability, diagnostic traces or balance reports | [Persistence and policy](../../.agents/skills/lucky5-persistence-policy/SKILL.md) |
 | ASP.NET Core controller contracts and HTTP semantics | [.NET Foundation Web API guide](../../.agents/skills/dotnet-webapi/SKILL.md) |
 

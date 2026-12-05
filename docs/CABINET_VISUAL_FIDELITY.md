@@ -1,0 +1,24 @@
+# Lucky5 cabinet visual fidelity
+
+## Reference and implementation
+
+The supplied 30-second Android recording shows a dark portrait playfield with bright, compact payout rows, separate credit and stake meters, white card faces, and a staggered bank of colored keys on a warm control deck. Its 240 × 532 frame captures visual hierarchy and approximate proportions. Use those cues with Lucky5’s own palette, typography, and control styling.
+
+Lucky5 now renders its cabinet labels as live text. The final display stylesheet uses the bundled IBM Plex Mono semibold font, tabular digits, a dark green-black playfield and a copper-toned deck. Credit is mint, stake is amber, the payout rows use distinct colors, and active payouts retain their highlight. The physical-style keys use CSS faces and live labels, including FH on the first HOLD key and SWITCH on the BET key when those actions are available. Dimmed keys remain readable and keyboard focus has a visible outline. The portrait cabinet uses the DOM card renderer and an icon-based menu. [Cabinet markup](../server/src/Lucky5.Api/wwwroot/index.html) · [Final display stylesheet](../server/src/Lucky5.Api/wwwroot/css/cabinet-display.css) · [Font license](../server/src/Lucky5.Api/wwwroot/assets/fonts/IBM-Plex-Mono-OFL.txt)
+
+The phone fixture exposed a 90-pixel minimum in the old double-up layout. It pushed the fifth slot beyond the cabinet and let oversized cards rise into the paytable. The new five-column layout sizes each card to its available column and height. The browser checks all five frame bounds against the status and the stage. [Cabinet browser spec](../tests/e2e/cabinet.smoke.spec.js)
+
+## Lucky5 protection status
+
+The earlier status element was hidden by the layout stylesheet and the visual effects wrote and erased its text independently of the confirmed round state. The red **LUCKY5 IS ACTIVE** status now has a reserved row below the paytable. The double-up panel projection renders it when the server confirms the protection flag. It stays visible after the flash, is restored with the seat after reload, and clears when protection ends or the round settles. An ordinary 5♠ opening card or challenger reveal can have its own visual effect. The protection rule requires an eligible SWITCH. [Browser projection](../server/src/Lucky5.Api/wwwroot/js/game.js) · [Double-up rules](../server/src/Lucky5.Domain/Game/CleanRoom/Lucky5DoubleUpEngine.cs)
+
+The protected reload also exposed an unload handler that sent the explicit leave command, which could settle an active round. Reload and tab close now use the existing disconnect grace period. Back to Lobby still explicitly leaves and settles the seat. [Browser session flow](../server/src/Lucky5.Api/wwwroot/js/game.js) · [Seat lifecycle](../server/src/Lucky5.Realtime/CarrePokerGameHub.cs)
+
+When investigating a status report, compare the response to the SWITCH command and the next cabinet snapshot for the same round. Inspect `isNoLoseActive` in the action result and `double_up.is_lucky5_active` in the snapshot. If the flags are correct, inspect `syncDoubleUpPanelState`, `updateDoubleUpInfoPanel`, and the final display layer. Keep the one-second flash and card outlines under the presentation clock. [Cabinet browser spec](../tests/e2e/cabinet.smoke.spec.js)
+
+## Current state and next checks
+
+- Funded browser journeys verify below-minimum play, partial DRAW ante, automatic double-up entry, explicit guess input, and recovery from a lost collection response. After collection the meter retains the last stake until the next BET reserves the tier minimum. The reel advances on the 60 Hz cabinet clock and stops before the guess command. [Online verification](ONLINE_GAME_VERIFICATION.md)
+- The browser fixture checks the font and meter colors on desktop and Pixel 7 emulation. The winning path also checks an actual protected SWITCH, red status placement above the cards, persistence after the effect and reload, and clearing on collection. [Browser fixture](../server/tests/Lucky5.BrowserFixture/Program.cs) · [Cabinet browser spec](../tests/e2e/cabinet.smoke.spec.js)
+- On physical Android Chrome, check long local balances and the active status with the address bar expanded and collapsed. Exercise HOLD, FH, SWITCH, sound unlock, and a reload during double-up. Record device, browser version, viewport, and screenshots of a funded hand and protected double-up. For layout changes, inspect the paytable, meter and card-stage bounds together before changing portrait geometry. [Browser QA skill](../.agents/skills/lucky5-browser-qa/SKILL.md)
+- Resume the online release work with wider journal reconciliation, production policy selection, the source-specific migration rehearsal and a single-cabinet canary. [Engineering plan](ONLINE_GAME_IMPLEMENTATION_PLAN.md) · [Open release gates](ONLINE_GAME_VERIFICATION.md#open-release-gates)

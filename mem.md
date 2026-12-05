@@ -18,9 +18,8 @@
 
 ## Visual Target
 
-- AI9/ai9poker-style portrait (9:16) arcade cabinet parity
-- Retro, tactile, asset-driven. Do NOT modernize into flat casino UI.
-- CSS override chain: `cabinet-layout-vnext.css` → `game.css` → `cabinet-v8-*.css` → `cabinet-ai9-parity.css` (final authority)
+- Lucky5 uses a 9:16 portrait cabinet with a dark playfield, colored readouts and tactile keys.
+- `cabinet-display.css` is the final display layer. It sets the local IBM Plex Mono font, display palette and live key labels. Read the load order in `index.html` for geometry and earlier layers. [Visual milestone](docs/CABINET_VISUAL_FIDELITY.md)
 
 ## Card Design Standards
 
@@ -40,10 +39,9 @@
 
 ## Button System
 
-- PNG assets in `wwwroot/assets/images/` mapped by CSS class: hold, big, small, cancel_hold, deal_draw, bet, take_half, take_score, menu
-- DEAL DRAW = red, BET = green, HOLD = yellow
-- `::before` pseudo-elements show text labels as fallback
-- Disabled state: opacity 0.6-0.75 (reduced from 0.35), grayscale(0.3) brightness(0.7-0.85)
+- Live labels in `index.html` handle HOLD/FH and BET/SWITCH. The menu retains its icon asset.
+- DEAL/DRAW is red, BET is green, HOLD is yellow, and SWITCH is copper.
+- The display stylesheet dims unavailable keys and outlines keyboard focus.
 - Menu panel: `position: fixed; z-index: 9999/10000`
 - Admin modal (cash-in/cash-out): `position: fixed; z-index: 20000` — must be above menu
 
@@ -54,7 +52,8 @@
 - Deck-wide shadow burst on first card landing (`.card-area-thump`)
 - `enterDoubleUp()` / `updateDoubleUpTrail()` / `exitDoubleUp()`: DU mode lifecycle
 - All timing via `CabinetClock.delayTicks()` with frame counts from `_config`
-- Shuffle: `shuffleFrameMs: 30` (rapid reel blur), uses `delayTicks(frameTicks)` for loop
+- The double-up reel uses `shuffleCycleTicks: 8` and `shuffleFlipTicks: 2` from `game-config.js`. BIG and SMALL stop the animated reel before the server returns the challenger.
+- The red Lucky5 status follows the confirmed protection flag. The screen flash and card outlines run independently on the cabinet clock.
 
 ## Key Files
 
@@ -66,7 +65,8 @@
 | `cabinet-stage-vnext.js?v=10` | Card choreography, hold lamps, DU viewport — all `delayTicks()` |
 | `cabinet-clock.js?v=1` | 60Hz deterministic tick clock, `delayTicks()`, `CabinetInput` scanner |
 | `cabinet-orchestrator-vnext.js?v=2` | State sync, button guards, input capture, deal verification |
-| `cabinet-ai9-parity.css?v=4` | Final CSS authority: geometry, z-index, button PNGs, admin modal |
+| `cabinet-ai9-parity.css` | Legacy cabinet geometry, layers, asset mappings and modal styles |
+| `cabinet-display.css` | Final typography, payout and meter colors, keycaps and protection status |
 | `cabinet-v8-quality.css?v=9` | Card face CSS, button styles, DU card sizing, disabled states, thump keyframes |
 
 ## Cache Busting

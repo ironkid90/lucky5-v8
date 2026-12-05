@@ -517,7 +517,7 @@ function bindSingleButton(id, handler) {
         node.setAttribute('role', 'button');
         node.setAttribute('tabindex', '0');
     }
-    if (!node.getAttribute('aria-label')) {
+    if (!node.getAttribute('aria-label') && !node.querySelector('.cab-key-label')) {
         node.setAttribute('aria-label', id.replace(/^(btn|admin)-/, '').replace(/-/g, ' ').toUpperCase());
     }
 
@@ -1447,6 +1447,9 @@ function updateDoubleUpInfoPanel() {
     const luckyEl = document.getElementById('du-lucky-info');
     const buyingEl = document.getElementById('du-buying-info');
     const isLuckyActive = Boolean(duIsNoLoseActive);
+    const banner = document.getElementById('lucky5-banner');
+    const status = isLuckyActive ? 'LUCKY5 IS ACTIVE' : '';
+    if (banner && banner.textContent !== status) banner.textContent = status;
 
     if (panel) {
         panel.classList.toggle('lucky5-active', isLuckyActive);
@@ -1971,10 +1974,12 @@ function setButtonStates() {
         }
         // Visual affordance: the first hold button doubles as the
         // Full-House jackpot rank cycler during idle+armed state. Tag it
-        // with .fh-target so the v8 CSS paints a red-edged "FH" label,
-        // making the dual behavior unambiguous to the player.
+        // with .fh-target so its visible and accessible label becomes FH.
         if (i === 0) {
-            btn.classList.toggle('fh-target', canAdjustJackpotRank());
+            const adjustingJackpotRank = canAdjustJackpotRank();
+            btn.classList.toggle('fh-target', adjustingJackpotRank);
+            if (adjustingJackpotRank) btn.removeAttribute('aria-pressed');
+            else btn.setAttribute('aria-pressed', String(btn.classList.contains('active')));
         }
     });
 }
@@ -2103,9 +2108,6 @@ async function doSwitchDealer() {
 }
 
 function clearLucky5Effects() {
-    const banner = document.getElementById('lucky5-banner');
-    if (banner) banner.classList.remove('active');
-
     const flash = document.getElementById('lucky5-flash');
     if (flash) flash.classList.remove('active');
 
@@ -2124,12 +2126,6 @@ function clearLucky5Effects() {
 
 function triggerLucky5Flash() {
     clearLucky5Effects();
-
-    const banner = document.getElementById('lucky5-banner');
-    if (banner) {
-        void banner.offsetWidth;
-        banner.classList.add('active');
-    }
 
     const flash = document.getElementById('lucky5-flash');
     if (flash) {
@@ -5234,12 +5230,6 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         });
     }
-
-    window.addEventListener('beforeunload', () => {
-        if (machineJoined && isHubConnected() && machineId > 0) {
-            invokeHub('LeaveMachine', machineId).catch(() => {});
-        }
-    });
 
     const gameBackBtn = document.getElementById('game-back-lobby');
     if (gameBackBtn) {

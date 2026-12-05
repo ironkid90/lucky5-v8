@@ -1,0 +1,283 @@
+/* Final Lucky5 display layer. The cabinet's layout and controls keep their existing DOM. */
+@font-face {
+    font-family: "IBM Plex Mono";
+    src: url("/assets/fonts/IBM-Plex-Mono-SemiBold-latin.woff2") format("woff2");
+    font-style: normal;
+    font-weight: 600;
+    font-display: swap;
+}
+
+#game-screen.active {
+    --cabinet-display-font: "IBM Plex Mono", ui-monospace, monospace;
+    --cabinet-ink: #e8f0e8;
+    --cabinet-mint: #85f2bc;
+    --cabinet-amber: #ffcf79;
+    --cabinet-cyan: #86dae9;
+    --cabinet-alert: #ff655f;
+    background: radial-gradient(ellipse at 50% 3%, #152721, #0b1412 44%, #080d0d 76%) !important;
+}
+
+#game-screen.active :is(#paytable, #credits, #stake-display, #machine-info-block, #game-message,
+    #du-info-panel, .du-card-label, #win-amount-display, #bonus-text, #watermark) {
+    font-family: var(--cabinet-display-font) !important;
+    font-weight: 600 !important;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.02em !important;
+}
+
+#game-screen.active #watermark {
+    color: var(--cabinet-cyan) !important;
+    opacity: 0.11 !important;
+    text-shadow: none !important;
+}
+
+#game-screen.active #idle-overlay.visible ~ #watermark {
+    visibility: hidden;
+}
+
+#game-screen.active #idle-overlay-text .idle-line {
+    font-family: var(--cabinet-display-font);
+    font-weight: 600;
+    color: var(--cabinet-cyan);
+    text-shadow: 0 0 0.7cqh #48a8ba80;
+}
+
+#game-screen.active #paytable {
+    display: flex !important;
+    flex-direction: column !important;
+    justify-content: flex-start !important;
+    top: 0.9% !important;
+    left: 3% !important;
+    width: 59% !important;
+    padding: 0 !important;
+}
+
+#game-screen.active #paytable .pay-row {
+    --payout-color: var(--cabinet-amber);
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.5ch;
+    min-height: 1.77cqh !important;
+    font-size: clamp(9px, 1.66cqh, 19px) !important;
+    font-family: var(--cabinet-display-font) !important;
+    font-weight: 600 !important;
+    letter-spacing: 0 !important;
+    white-space: nowrap;
+    text-shadow: none !important;
+}
+
+#game-screen.active #paytable .sf { --payout-color: #fb9a88; }
+#game-screen.active #paytable .foak { --payout-color: var(--cabinet-mint); }
+#game-screen.active #paytable .fh { --payout-color: var(--cabinet-ink); }
+#game-screen.active #paytable :is(.fl, .st, .tp) { --payout-color: var(--cabinet-cyan); }
+
+#game-screen.active #paytable .pay-row :is(.hand-name, .pay-amount) {
+    font: inherit !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border: 0 !important;
+    text-shadow: none !important;
+}
+
+#game-screen.active #paytable .pay-row:not(.active, .jackpot-selected, .du-highlight, [data-attract-active="1"]) {
+    border: 0 !important;
+    background: transparent !important;
+}
+
+#game-screen.active #paytable .pay-row:not(.active, .jackpot-selected, .du-highlight, [data-attract-active="1"])
+    :is(.hand-name, .pay-amount) {
+    color: var(--payout-color) !important;
+    background: transparent !important;
+}
+
+#game-screen.active #paytable #jackpot-full-house {
+    flex: 0 0 auto;
+    gap: 0.4ch;
+    margin: 0.15cqh 0 0 auto !important;
+    padding: 0 !important;
+}
+
+#game-screen.active #paytable #jackpot-full-house :is(.jp-meter-label, .jp-counter-fh .jp-cval) {
+    font-size: clamp(9px, 1.5cqh, 17px) !important;
+    font-family: var(--cabinet-display-font) !important;
+    letter-spacing: 0;
+}
+
+#lucky5-banner {
+    min-height: 1.85cqh;
+    margin-top: 0.24cqh;
+    color: var(--cabinet-alert);
+    font: 600 clamp(10px, 1.64cqh, 19px) / 1.12 var(--cabinet-display-font);
+    letter-spacing: 0.08em;
+    white-space: nowrap;
+    pointer-events: none;
+}
+
+#game-screen.active #credit-stake-bar {
+    top: 0.9% !important;
+    right: 3% !important;
+    width: 31% !important;
+    padding: 0.5cqh 0 0 1.4cqw !important;
+    border-left: 1px solid #425449;
+}
+
+#game-screen.active #credit-stake-bar :is(#credits, #stake-display) {
+    font-size: clamp(10px, 1.66cqh, 18px) !important;
+    text-shadow: none !important;
+}
+
+#game-screen.active #credits { color: var(--cabinet-mint) !important; }
+#game-screen.active #stake-display { color: var(--cabinet-amber) !important; }
+
+#game-screen.active #credit-stake-bar :is(#credits, #stake-display) span {
+    font: inherit !important;
+    font-size: clamp(12px, 3.75cqw, 24px) !important;
+    color: inherit !important;
+    letter-spacing: 0 !important;
+    text-shadow: none !important;
+}
+
+#game-screen.active #card-area .card-slot {
+    min-width: 0 !important;
+}
+
+#game-screen.active #card-area.du-mode {
+    display: grid !important;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    align-items: start !important;
+    height: 18% !important;
+    gap: 1cqw !important;
+}
+
+#game-screen.active #card-area .du-card-slot {
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: none !important;
+}
+
+#game-screen.active #card-area .du-card-frame {
+    width: min(100%, 9.4cqh) !important;
+}
+
+#game-screen.active #card-area .du-card-label {
+    min-height: 1.5cqh !important;
+    font-size: clamp(7px, 1.22cqh, 13px) !important;
+    margin-bottom: 0.2cqh !important;
+    color: var(--cabinet-amber);
+}
+
+#game-screen.active #du-info-panel :is(#du-title, #du-serie-line, #du-serie-value, #du-gamble-title,
+    #du-gamble-rule1, #du-gamble-rule2) {
+    font-family: var(--cabinet-display-font) !important;
+    font-size: clamp(8px, 1.28cqh, 14px) !important;
+    letter-spacing: 0 !important;
+    text-shadow: none !important;
+}
+
+#game-screen.active #machine-info-block .jp-cval {
+    font-family: var(--cabinet-display-font) !important;
+    font-variant-numeric: tabular-nums;
+    font-size: clamp(11px, 3.6cqw, 24px) !important;
+    text-shadow: none !important;
+    letter-spacing: 0 !important;
+}
+
+#game-screen.active #machine-info-block :is(.mi-line, #machine-serial, #bonus-hand-text) {
+    font-size: clamp(9px, 1.35cqh, 15px) !important;
+    text-shadow: none !important;
+}
+
+#game-screen.active #game-message {
+    font-size: clamp(10px, 1.65cqh, 18px) !important;
+    text-shadow: none !important;
+}
+
+#game-screen.active #controls {
+    background: linear-gradient(165deg, #3a281e, #201b17 62%, #31241c) !important;
+    border-top: 0.45cqh solid #946043;
+}
+
+#game-screen.active :is(#hold-row, #action-row, #bottom-row) .cab-btn:has(.cab-key-label) {
+    display: grid !important;
+    place-items: center;
+    background: linear-gradient(170deg, #ffffff24, #00000023), var(--key-face, #dda45e) !important;
+    border: 2px solid var(--key-edge, #915c36) !important;
+    border-radius: 0.65cqh !important;
+    box-shadow: inset 0 1px 0 #ffffff5e, 0 0.42cqh 0 #100f0e, 0 0.65cqh 0.95cqh #0008 !important;
+    overflow: hidden !important;
+    text-indent: 0 !important;
+    color: #211711 !important;
+}
+
+#game-screen.active :is(#hold-row, #action-row, #bottom-row) .cab-btn:has(.cab-key-label)::before {
+    content: none !important;
+}
+
+#game-screen.active :is(#hold-row, #action-row, #bottom-row) .cab-btn:has(.cab-key-label):disabled {
+    filter: saturate(0.66) brightness(0.76) !important;
+    opacity: 1 !important;
+}
+
+#game-screen.active :is(#hold-row, #action-row, #bottom-row) .cab-btn:has(.cab-key-label):focus-visible {
+    outline: 2px solid #fff0a4 !important;
+    outline-offset: 3px;
+}
+
+#game-screen.active :is(#hold-row, #action-row, #bottom-row) .cab-btn:has(.cab-key-label):active:not(:disabled) {
+    transform: translateY(0.3cqh) !important;
+    box-shadow: inset 0 1px 0 #ffffff4a, 0 0.12cqh 0 #100f0e !important;
+}
+
+#game-screen.active #hold-row .cab-hold {
+    --key-face: #e8bf50;
+    --key-edge: #9f7b32;
+}
+
+#game-screen.active #hold-row .cab-hold.active {
+    --key-face: #fff0a4;
+    --key-edge: #e2ab45;
+}
+
+#game-screen.active #hold-row .cab-hold.fh-target {
+    --key-face: #f8ad64;
+    --key-edge: #b94a2f;
+}
+
+#game-screen.active #action-row #btn-deal,
+#game-screen.active #bottom-row #btn-take-half {
+    --key-face: #e76a5b;
+    --key-edge: #913e34;
+}
+
+#game-screen.active #action-row #btn-bet {
+    --key-face: #7ad096;
+    --key-edge: #3c7954;
+}
+
+#game-screen.active #action-row #btn-bet.is-switch {
+    --key-face: #f2aa6d;
+    --key-edge: #96482c;
+}
+
+#game-screen.active #action-row #btn-cancel {
+    --key-face: #e1d8c6;
+    --key-edge: #8d8069;
+}
+
+#game-screen.active .cab-key-label {
+    font: 600 clamp(9px, 2.85cqw, 16px) / 1.02 var(--cabinet-display-font);
+    text-align: center;
+    letter-spacing: -0.02em;
+    text-shadow: none;
+}
+
+#game-screen.active .cab-key-label > span {
+    font: inherit !important;
+}
+
+.cab-btn .switch-label,
+.cab-btn .fh-label,
+.cab-btn.is-switch .bet-label,
+.cab-btn.fh-target .hold-label { display: none; }
+.cab-btn.is-switch .switch-label,
+.cab-btn.fh-target .fh-label { display: inline; }

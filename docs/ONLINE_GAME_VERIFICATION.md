@@ -16,6 +16,8 @@ dotnet publish server/src/Lucky5.Api -c Release
 
 The browser fixture starts the real ASP.NET host on loopback with temporary in-memory accounts and fixed test entropy. It covers 2,650 → 2,500 reserved → 150 charged on DRAW, 650 → 650 reserved → zero charged on DRAW, and a winning hand through the automatic double-up board. The winning test starts at 10,100, doubles the award to 101,000 and collects it after intentionally losing the first response. It verifies that the retry uses the same command ID and the cabinet receives only one payout. It preserves 10,100 on the idle meter, then reserves the 10,000 minimum on the next BET. The test also waits for the reel to stop on the BIG or SMALL input before the API reveals the challenger. Browser failure traces and screenshots are written to the ignored `artifacts/playwright` directory.
 
+The next 10,000 hand exercises a protected 5♠ through SWITCH. The browser checks the red label below the paytable, waits for the flash to finish, reloads the seat, then collects and verifies the label clears. The desktop and Pixel 7 runs check the bundled font and meter colors. [Cabinet visual milestone](CABINET_VISUAL_FIDELITY.md)
+
 ### PostgreSQL and Redis
 
 Set `LUCKY5_TEST_POSTGRES` to a disposable PostgreSQL database, then run `dotnet test server/Lucky5.sln`. The tests apply migrations and exercise concurrent session creation, command receipts, acknowledged holds on expiry, independent seat claims, scoped operator credits and pool reconciliation.
