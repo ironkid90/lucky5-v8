@@ -280,8 +280,13 @@ public sealed partial class GameService(IDataStore store, IEntropyGenerator entr
 		if (cached is not null)
 			return cached;
 
-		var round = await store.GetLatestRoundAsync(userId, machineId);
+		var active = ProjectActiveRound(await store.GetLatestRoundAsync(userId, machineId));
+		if (active is not null) stateCache.SetActiveRound(userId, machineId, active);
+		return active;
+	}
 
+	private static ActiveRoundStateDto? ProjectActiveRound(GameRound? round)
+	{
 		if (round is null || !IsRoundRecoverable(round))
 			return null;
 
@@ -339,9 +344,9 @@ public sealed partial class GameService(IDataStore store, IEntropyGenerator entr
 				SlotIndex: duSession.LastResolvedBoardSlotIndex);
 		}
 
-		var dto = new ActiveRoundStateDto(
+		return new ActiveRoundStateDto(
 			RoundId: round.RoundId,
-			MachineId: machineId,
+			MachineId: round.MachineId,
 			BetAmount: round.BetAmount,
 			Phase: phase,
 			HandRank: round.HandRank,
@@ -352,10 +357,7 @@ public sealed partial class GameService(IDataStore store, IEntropyGenerator entr
 			DoubleUpAvailable: round.OutstandingAward > 0,
 			TakeHalfUsed: round.TakeHalfUsed,
 			DoubleUpSession: duDto,
-            JackpotWinAmount: round.JackpotWinAmount);
-
-		stateCache.SetActiveRound(userId, machineId, dto);
-		return dto;
+			JackpotWinAmount: round.JackpotWinAmount);
 	}
 
 	public async Task<object> GetMachineStateAsync(int machineId, CancellationToken cancellationToken, Guid? userId = null)

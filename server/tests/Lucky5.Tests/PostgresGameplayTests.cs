@@ -70,6 +70,10 @@ public sealed class PostgresGameplayTests
         Xunit.Assert.Equal(completed.InitialCards[0], completed.FinalCards[0]);
         Xunit.Assert.Equal(completed.InitialCards[2], completed.FinalCards[2]);
         Xunit.Assert.Equal(0m, completed.OutstandingAward);
+        var idle = await Game(recovered).GetCabinetSnapshotAsync(user.Id, machine.Id, CancellationToken.None);
+        Xunit.Assert.Equal("idle", idle.GameState);
+        Xunit.Assert.Equal("100", idle.Credits.LastPlayedStake);
+        Xunit.Assert.Equal("0", idle.Credits.ReservedStake);
         Xunit.Assert.False(await leases.ReleaseAsync(machine.Id, user.Id, expired.ConnectionId, true, CancellationToken.None));
 
         CabinetCommandDto Command(string type, long version, Dictionary<string, object?> payload)

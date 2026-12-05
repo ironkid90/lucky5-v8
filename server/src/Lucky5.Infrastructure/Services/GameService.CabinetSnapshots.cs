@@ -21,6 +21,7 @@ public sealed partial class GameService
 		MachineSessionState session,
 		MachineLedgerState ledger,
 		ActiveRoundStateDto? activeRound,
+		decimal lastPlayedStake,
 		CabinetStateCursor cursor,
 		DateTime serverTimeUtc,
 		bool requiresFullSnapshot,
@@ -92,7 +93,8 @@ public sealed partial class GameService
 				PendingWinAmount: ToDecimalString(pendingWin),
 				ReservedStake: ToDecimalString(session.ReservedStake),
 				ReservationId: session.ReservationId,
-				ReservationExpiresUtc: session.ReservationExpiresUtc),
+				ReservationExpiresUtc: session.ReservationExpiresUtc,
+				LastPlayedStake: ToDecimalString(lastPlayedStake)),
 			Hand: new CabinetHandDto(
 				Cards: handCards,
 				ResultCards: resultCards,

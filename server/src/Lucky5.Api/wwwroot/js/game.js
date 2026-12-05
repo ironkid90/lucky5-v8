@@ -49,7 +49,8 @@ let currentUsername = sessionStorage.getItem('lucky5_username') || '';
 let currentRole = normalizeRole(sessionStorage.getItem('lucky5_role'));
 let balance = 0;
 let walletBalance = 0;
-let currentBet = 0; // Starts at 0; bet ramp fills to minBet in 100-credit steps
+let currentBet = 0;
+let lastPlayedStake = 0;
 let reservedStake = 0;
 let reservationId = null;
 let reservationExpiresUtc = null;
@@ -111,7 +112,6 @@ let duSlotIndex = 0;
 let roundDoubleUpAvailable = false;
 let takeHalfUsedThisRound = false;
 let jackpots = null;
-let shuffleInterval = null;
 let takeScoreAnimating = false;
 let handsPlayed = 0;
 let currentHandRank = null;
@@ -437,6 +437,7 @@ function hasCabinetStage() {
 
 function renderDealStage(cardData, onComplete) {
     _stageAnimations++;
+    setButtonStates();
     const done = () => {
         _stageAnimations = Math.max(0, _stageAnimations - 1);
         if (onComplete) onComplete();
@@ -452,6 +453,7 @@ function renderDealStage(cardData, onComplete) {
 
 function renderDrawStage(cardData, held, onComplete) {
     _stageAnimations++;
+    setButtonStates();
     const done = () => {
         _stageAnimations = Math.max(0, _stageAnimations - 1);
         if (onComplete) onComplete();
@@ -686,6 +688,7 @@ function resetGameRuntimeState({ clearSelection = false } = {}) {
     machineJoined = false;
     clientStateVersion = 0;
     clientSequenceNumber = 0;
+    lastPlayedStake = 0;
     cabinetSessionId = null;
     _lastAppliedStateVersion = 0;
     _pendingCabinetCommand = null;
@@ -798,7 +801,7 @@ function syncStakeReservation(source) {
     reservedStake = parseCabinetNumber(readCabinetField(source, 'reservedStake', 'reserved_stake'));
     reservationId = readCabinetField(source, 'reservationId', 'reservation_id') || null;
     reservationExpiresUtc = readCabinetField(source, 'reservationExpiresUtc', 'reservation_expires_utc') || null;
-    if (gameState === 'idle') currentBet = reservedStake;
+    if (gameState === 'idle') currentBet = reservedStake || lastPlayedStake;
     jackpotRankArmed = Boolean(reservationId && reservedStake > 0);
     window.jackpotRankArmed = jackpotRankArmed;
     if (window.CabinetClientStores) CabinetClientStores.game.setState({ reservedStake, reservationId, reservationExpiresUtc, bet: currentBet });
@@ -897,7 +900,8 @@ async function recoverPendingCabinetCommand() {
 function receiveCabinetSnapshot(snapshot) {
     if (!snapshot) return false;
     snapshot = normalizeApiPayload(snapshot);
-    const sourceMachine = readCabinetField(snapshot, 'machineId', 'machine_id');
+    const sourceMachine = readCabinetField(snapshot, 'machineId', 'machine_id')
+        ?? readCabinetField(readCabinetField(snapshot, 'session'), 'machineId', 'machine_id');
     if (sourceMachine && Number(sourceMachine) !== machineId) return false;
     // Lightweight jackpot notifications aren't cabinet state and must not erase a round.
     if (!readCabinetField(snapshot, 'gameState', 'game_state')) {
@@ -952,6 +956,7 @@ function applyCabinetSnapshot(snapshot) {
         walletBalance: readCabinetField(credits, 'walletBalance', 'wallet_balance')
     });
 
+    lastPlayedStake = parseCabinetNumber(readCabinetField(credits, 'lastPlayedStake', 'last_played_stake'), lastPlayedStake);
     syncStakeReservation(credits);
     const snapshotGameState = String(readCabinetField(snapshot, 'gameState', 'game_state') || 'idle').toLowerCase();
     if (reservedStake > 0 && reservationId) {
@@ -960,7 +965,7 @@ function applyCabinetSnapshot(snapshot) {
         const nextStake = parseCabinetNumber(readCabinetField(credits, 'stake'), currentBet);
         if (nextStake > 0) currentBet = nextStake;
     } else {
-        currentBet = 0;
+        currentBet = lastPlayedStake;
     }
     walletBalance = parseCabinetNumber(readCabinetField(credits, 'walletBalance', 'wallet_balance'), walletBalance);
     syncMachineSessionState({
@@ -1201,7 +1206,8 @@ function refreshIdleMachineState(messageText = null, type = 'win') {
     gameState = 'idle';
     jackpotRankArmed = Boolean(reservationId);
     window.jackpotRankArmed = jackpotRankArmed;
-    if (reservationId) currentBet = reservedStake;
+    currentBet = reservationId ? reservedStake : lastPlayedStake;
+    updateStakeDisplay();
     updatePaytable();
     updateBonusBar(null);
     updateWinIndicator(0);
@@ -1895,7 +1901,7 @@ function flashWinCards() {
 }
 
 async function toggleHold(index) {
-    if (_actionLock || jackpotDrainActive || _cabinetCommandBusy || gameState !== 'hold') return;
+    if (_actionLock || jackpotDrainActive || _cabinetCommandBusy || _stageAnimations > 0 || gameState !== 'hold') return;
     playPress();
     const next = new Set(holdIndexes);
     if (!next.delete(index)) next.add(index);
@@ -1924,7 +1930,7 @@ function setButtonStates() {
     const takeScoreBtn = $('#btn-take-score');
     const takeHalfBtn = $('#btn-take-half');
 
-    if (takeScoreAnimating || isSpectatorMode || _cabinetCommandBusy || betRampRunning || _actionLock || jackpotDrainActive) {
+    if (takeScoreAnimating || isSpectatorMode || _cabinetCommandBusy || betRampRunning || _stageAnimations > 0 || _actionLock || jackpotDrainActive) {
         betBtn.disabled = true;
         dealBtn.disabled = true;
         cancelBtn.disabled = true;
@@ -1973,12 +1979,11 @@ function setButtonStates() {
     });
 }
 
-let betResetPending = false;
 let betRampRunning = false;
 
 async function doBet() {
     if (gameState === 'doubleup') { await doSwitchDealer(); return; }
-    if (gameState !== 'idle' || betRampRunning || _actionLock || _cabinetCommandBusy) return;
+    if (gameState !== 'idle' || betRampRunning || _stageAnimations > 0 || _actionLock || _cabinetCommandBusy) return;
     if (!machineJoined) {
         if (!isHubConnected()) {
             try { await setupSignalR(); } catch (_) {}
@@ -2001,7 +2006,7 @@ async function doBet() {
             if (gameState !== 'idle') return;
         }
         const step = machine.betIncrement || GAME_RULES.betStep;
-        const ramp = !reservationId || betResetPending;
+        const ramp = !reservationId;
         const funded = balance + reservedStake;
         if (funded < 1) throw new Error('CASH IN TO PLACE A BET');
         const firstStake = Math.min(Math.floor(funded), machine.minBet);
@@ -2009,6 +2014,7 @@ async function doBet() {
             ? firstStake
             : Math.min(reservedStake + step, machine.maxBet);
         if (target > funded) throw new Error('NOT ENOUGH MACHINE CREDITS FOR NEXT BET');
+        // Keep the last stake in the meter until the next reservation is accepted.
         const snapshot = await submitCabinetCommand('reserve_stake', { bet_amount: target });
         // Credits and reservation are confirmed before the cosmetic stake ramp.
         const confirmed = reservedStake;
@@ -2028,7 +2034,6 @@ async function doBet() {
             }
         }
         currentBet = confirmed;
-        betResetPending = false;
         applyCabinetSnapshot(snapshot);
         playPress();
         updateBonusHandText();
@@ -2038,7 +2043,7 @@ async function doBet() {
     } finally {
         betRampRunning = false;
         if (window.CabinetState) CabinetState.setPresentationLocked(false);
-        currentBet = reservedStake;
+        currentBet = reservedStake || lastPlayedStake;
         updateStakeDisplay();
         updatePaytable();
         setButtonStates();
@@ -2074,7 +2079,7 @@ async function doSwitchDealer() {
                 flash.classList.add('active-quick');
             }
             // Wait for the quick flashes before revealing the 5S
-            await new Promise(resolve => setTimeout(resolve, 500));
+            await new Promise(resolve => CabinetClock.delayTicks(T.duProtectedSwitchTicks || 30, resolve));
             if (flash) flash.classList.remove('active-quick');
             triggerLucky5Flash();
         }
@@ -2421,7 +2426,7 @@ function restoreRoundFromSnapshot(snapshot) {
 
 // ── 9. ACTIONS ───────────────────────────────────────────────────────────
 async function doDeal() {
-    if (_actionLock || jackpotDrainActive || _cabinetCommandBusy || betRampRunning) return;
+    if (_actionLock || jackpotDrainActive || _cabinetCommandBusy || betRampRunning || _stageAnimations > 0) return;
     if (_pendingCabinetCommand || sessionStorage.getItem(pendingCommandStorageKey())) {
         try {
             await recoverPendingCabinetCommand();
@@ -2470,6 +2475,7 @@ async function doDeal() {
                 throw new Error(`Deal response missing cards (keys: ${Object.keys(result || {}).join(',')})`);
             }
             roundId = result.roundId;
+            lastPlayedStake = result.betAmount || currentBet;
             cards = result.cards;
             updateWinAmountDisplay(0);
             holdIndexes.clear();
@@ -2495,6 +2501,7 @@ async function doDeal() {
         } catch (e) {
             showMessage(e.message, 'lose');
             gameState = 'idle';
+            if (window.CabinetState) CabinetState.setPresentationLocked(false);
             setButtonStates();
             showIdleTitle();
             updateIdleOverlayVisibility();
@@ -2529,7 +2536,6 @@ async function doDeal() {
                 roundDoubleUpAvailable = Boolean(result.doubleUpAvailable);
                 updatePaytable(currentHandRank);
                 handsPlayed++;
-                betResetPending = true;
                 jackpotRankArmed = false;
 
                 if (winAmount > 0) {
@@ -2649,7 +2655,7 @@ async function doDeal() {
 async function cancelHold() {
     if (_actionLock || jackpotDrainActive) return;
     if (gameState === 'idle') return cancelStakeReservation();
-    if (_cabinetCommandBusy || gameState !== 'hold') return;
+    if (_cabinetCommandBusy || _stageAnimations > 0 || gameState !== 'hold') return;
     playPress();
     await setConfirmedHolds(new Set());
 }
@@ -2743,7 +2749,7 @@ function renderDoubleUpCards(dealerCard, showShuffle, challengerCard) {
         // New cards on the fresh page stagger in, skipping slot 0 (the carry-over).
         const isCarryOver = isPageBreak && pageSlot === 0;
         const isNew = !isCarryOver && (isPageBreak || absIndex >= duLastRenderedTrailLength);
-        const staggerMs = isPageBreak && pageSlot > 0 ? (pageSlot - 1) * T.duStaggerPerCardMs : 0;
+        const staggerMs = isPageBreak && pageSlot > 0 ? (pageSlot - 1) * T.dealStaggerMs : 0;
 
         const slot = document.createElement('div');
         slot.className = 'du-card-slot du-trail-card' + (isNew ? ' du-new' : '');
@@ -2801,66 +2807,27 @@ function renderDoubleUpCards(dealerCard, showShuffle, challengerCard) {
 }
 
 // ── 7. ANIMATION HELPERS ────────────────────────────────────────────────
-let shuffleRAF = null;
-let shuffleLastTime = 0;
-let shuffleTickHandler = null;
+let stopFallbackShuffle = null;
 
 function startShuffle() {
     stopShuffle();
     const frame = document.getElementById('du-shuffle-frame');
-    if (frame) frame.classList.add('du-flip-in');
-
-    // VSYNC-locked reel cadence: one flip cycle = flip-out → swap face → flip-in.
-    // The cycle length is derived from the configured shuffleFrameMs (30ms → ~2 ticks),
-    // split into fixed half-cycle phases so the transition is stutter-free.
-    const cycleTicks = Math.max(2, CabinetClock.msToTicks(T.shuffleFrameMs || 30));
-    const outPhaseTicks = Math.max(1, Math.round(cycleTicks * 0.45));
-    const inPhaseTicks = Math.max(1, cycleTicks - outPhaseTicks);
-    let phaseTicks = 0;
-    let phase = 'in'; // start in the "face visible" phase so the first swap is clean
-
-    shuffleTickHandler = function(tickCount) {
-        phaseTicks++;
-        if (phase === 'in') {
-            if (phaseTicks >= inPhaseTicks) {
-                phaseTicks = 0;
-                phase = 'out';
-                const f = document.querySelector('#du-shuffle-frame img');
-                const fr = document.getElementById('du-shuffle-frame');
-                if (f && fr) {
-                    fr.classList.remove('du-flip-in');
-                    fr.classList.add('du-flip-out');
-                }
-            }
-        } else {
-            if (phaseTicks >= outPhaseTicks) {
-                phaseTicks = 0;
-                phase = 'in';
-                const f = document.querySelector('#du-shuffle-frame img');
-                const fr = document.getElementById('du-shuffle-frame');
-                if (f && fr) {
-                    f.src = randomCardSrc();
-                    fr.classList.remove('du-flip-out');
-                    fr.classList.add('du-flip-in');
-                }
-            }
-        }
+    const face = frame?.querySelector('img');
+    if (!face) return;
+    frame.classList.add('du-shuffle-active');
+    const stop = CabinetPace.shuffleCard(frame, () => { face.src = randomCardSrc(); },
+        T.shuffleCycleTicks || 8, T.shuffleFlipTicks || 2);
+    stopFallbackShuffle = () => {
+        stop();
+        face.src = CARD_BACK_SRC;
+        frame.classList.remove('du-shuffle-active');
     };
-    CabinetClock.registerHandler(shuffleTickHandler);
 }
 
-function stopShuffle(freezeCard) {
-    if (shuffleTickHandler) {
-        CabinetClock.unregisterHandler(shuffleTickHandler);
-        shuffleTickHandler = null;
-    }
-    const cardToFreeze = freezeCard;
-    if (cardToFreeze) {
-        const shuffleImg = document.querySelector('#du-shuffle-frame img');
-        if (shuffleImg) {
-            shuffleImg.src = cardImagePath(cardToFreeze);
-        }
-    }
+function stopShuffle() {
+    window.CabinetStage?.pauseDoubleUpShuffle?.();
+    stopFallbackShuffle?.();
+    stopFallbackShuffle = null;
 }
 
 async function startDoubleUpFlow() {
@@ -2932,11 +2899,8 @@ async function doDoubleUp(guess) {
     setButtonStates();
     showMessage('FLIPPING...', '');
 
-    // Snap shuffle frame to the card back BEFORE stopping so the loop
-    // never freezes on a random intermediate card face.
-    // Players only see the actual server-provided card result.
-    const shuffleImg = document.querySelector('#du-shuffle-frame img');
-    if (shuffleImg) shuffleImg.src = CARD_BACK_SRC;
+    // Stop the cosmetic reel on the same input tick. Only the committed
+    // response can reveal the challenger.
     stopShuffle();
 
     const myToken = {};
@@ -2947,7 +2911,7 @@ async function doDoubleUp(guess) {
         const challengerLabel = String(guess || '').trim().toUpperCase();
 
         // Reveal phase: show the challenger card and outcome.
-        CabinetClock.delayMs(T.duRevealDelayMs, () => {
+        CabinetClock.delayTicks(T.duRevealTicks || 15, () => {
             if (duCallToken !== myToken) return;
 
             _noteAppliedStateVersion(result);
@@ -2977,7 +2941,7 @@ async function doDoubleUp(guess) {
 
                 // Hold the revealed card visible for a moment (like a real machine),
                 // then advance to the next shuffle slot.
-                CabinetClock.delayMs(T.duWinHoldMs, () => {
+                CabinetClock.delayTicks(T.duWinHoldTicks || 54, () => {
                     if (duCallToken !== myToken) return;
                     if (gameState === 'doubleup') {
                         duCardTrail.push({ card: result.challengerCard, label: challengerLabel });
@@ -3099,7 +3063,7 @@ async function doDoubleUp(guess) {
                     updateWinIndicator(0);
                     updateWinAmountDisplay(0);
                     updatePaytable();
-                    CabinetClock.delayMs(T.exitDuLoseMs, () => {
+                    CabinetClock.delayTicks(T.duLossHoldTicks || 90, () => {
                         if (duCallToken !== myToken) return;
                         exitDoubleUp();
                         _actionLock = false;
@@ -3110,7 +3074,7 @@ async function doDoubleUp(guess) {
                     updateWinIndicator(0);
                     updateWinAmountDisplay(0);
                     updatePaytable();
-                    CabinetClock.delayMs(T.exitDuLoseMs, () => {
+                    CabinetClock.delayTicks(T.duLossHoldTicks || 90, () => {
                         if (duCallToken !== myToken) return;
                         exitDoubleUp();
                         _actionLock = false;
@@ -4911,7 +4875,7 @@ async function initGame(options = {}) {
     reservationId = null;
     reservationExpiresUtc = null;
     currentBet = 0;
-    betResetPending = false;
+    lastPlayedStake = 0;
     try {
         const [machineData, rulesData] = await Promise.all([
             apiCall('GET', GAME_CONFIG.api.machines),
@@ -4933,12 +4897,6 @@ async function initGame(options = {}) {
             }
 
             sessionStorage.setItem('lucky5_machineId', machineId);
-            // Don't set currentBet to minBet here — let the bet ramp fill it up
-            // when the player presses BET. This enables the classic Lebanese cabinet
-            // mechanic where the counter fills from 0 to minBet in 100-credit steps.
-            if (currentBet > activeMachine.maxBet) {
-                currentBet = 0; // Reset if somehow above max
-            }
         }
 
         const profile = await apiCall('GET', GAME_CONFIG.api.profile);

@@ -4,7 +4,7 @@ import { devices, expect, test } from '@playwright/test';
 for (const scenario of [
     { name: 'Desktop with a partial draw ante', profile: {}, machine: 1, funding: 2650, stake: 2500 },
     { name: 'Pixel 7 with a below-minimum last hand', profile: { viewport: devices['Pixel 7'].viewport, isMobile: true, hasTouch: true, userAgent: devices['Pixel 7'].userAgent }, machine: 2, funding: 650, stake: 650 },
-    { name: 'Winning hand with double-up and a lost collection response', profile: {}, machine: 3, funding: 25000, stake: 10000, deterministicWin: true }
+    { name: 'Winning hand with double-up and a lost collection response', profile: {}, machine: 3, funding: 25000, stake: 10100, deterministicWin: true }
 ]) {
     test.describe(scenario.name, () => {
         test.use(scenario.profile);
@@ -40,8 +40,13 @@ for (const scenario of [
             expect(Number((await readSnapshot()).credits.wallet_balance)).toBe(Number(opening.credits.wallet_balance) - scenario.funding);
 
             const deal = page.locator('#btn-deal');
-            await page.locator('#btn-bet').click();
+            const bet = page.locator('#btn-bet');
+            await bet.click();
             await expect(deal).toBeEnabled({ timeout: 15000 });
+            if (scenario.deterministicWin) {
+                await bet.click();
+                await expect(page.locator('#stake-display span')).toHaveText('10,100');
+            }
             const reserved = await readSnapshot();
             const remainder = scenario.funding - scenario.stake;
             expect(Number(reserved.credits.machine_credits)).toBe(remainder);
@@ -82,16 +87,26 @@ for (const scenario of [
             expect(result.machineCreditsAfterRound).toBe(remainder - ante);
 
             if (scenario.deterministicWin) {
-                expect(result.winAmount).toBe(50000);
+                expect(result.winAmount).toBe(scenario.stake * 5);
                 await expect.poll(async () => (await readSnapshot()).game_state, { timeout: 15000 }).toBe('double_up');
                 expect((await readSnapshot()).double_up.dealer_card.code).toBe('10S');
                 const small = page.locator('#btn-small');
                 await expect(small).toBeEnabled({ timeout: 10000 });
+                await expect(page.locator('.du-shuffling .card-front')).toBeVisible();
+                const checkReelStop = async route => {
+                    if (route.request().postDataJSON().command_type === 'double_up_guess') {
+                        expect(await page.locator('.du-shuffling').count()).toBe(0);
+                        expect(await page.locator('#card-area .card-back-pattern').count()).toBeGreaterThan(0);
+                    }
+                    await route.continue();
+                };
+                await page.route('**/api/Game/cabinet/command', checkReelStop);
                 const guess = commandResponse('double_up_guess');
                 await small.click();
                 const guessed = (await (await guess).json()).data.action_result;
                 expect(guessed.status).toBe('Win');
-                expect(guessed.currentAmount).toBe(100000);
+                expect(guessed.currentAmount).toBe(result.winAmount * 2);
+                await page.unroute('**/api/Game/cabinet/command', checkReelStop);
                 const score = page.locator('#btn-take-score');
                 await expect(score).toBeEnabled({ timeout: 15000 });
 
@@ -109,8 +124,17 @@ for (const scenario of [
                 const retry = await retried;
                 expect(retry.request().postDataJSON().command_id).toBe(committedCommand);
                 expect((await retry.json()).data.status).toBe('duplicate');
-                await expect.poll(async () => Number((await readSnapshot()).credits.machine_credits)).toBe(105000);
+                await expect.poll(async () => Number((await readSnapshot()).credits.machine_credits))
+                    .toBe(scenario.funding - scenario.stake - ante + guessed.currentAmount);
                 expect(Number((await readSnapshot()).credits.pending_win_amount)).toBe(0);
+                expect(Number((await readSnapshot()).credits.last_played_stake)).toBe(scenario.stake);
+                await expect(page.locator('#stake-display span')).toHaveText('10,100');
+                await expect(deal).toBeDisabled();
+
+                await bet.click();
+                await expect(deal).toBeEnabled({ timeout: 15000 });
+                await expect(page.locator('#stake-display span')).toHaveText('10,000');
+                expect(Number((await readSnapshot()).credits.reserved_stake)).toBe(10000);
 
                 await page.locator('#btn-menu').click();
                 await page.locator('#game-back-lobby').click();

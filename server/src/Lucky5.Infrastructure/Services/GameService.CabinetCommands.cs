@@ -80,13 +80,15 @@ public sealed partial class GameService
 
 	private async Task<CabinetSnapshotDto> BuildCabinetSnapshotAsync(Guid userId, int machineId, string? recoveryReason, CancellationToken cancellationToken)
 	{
+		cancellationToken.ThrowIfCancellationRequested();
 		var machine = await RequireMachineAsync(machineId);
 		var profile = await RequireProfileAsync(userId);
 		var session = await RequireMachineSessionAsync(userId, machineId, createIfMissing: true);
 		var ledger = await RequireMachineLedgerAsync(machineId);
-		var activeRound = await GetActiveRoundAsync(userId, machineId, cancellationToken);
+		var latestRound = await store.GetLatestRoundAsync(userId, machineId);
 		var cursor = await store.GetOrInitializeCabinetStateCursorAsync(userId, machineId);
-		return BuildCabinetSnapshot(userId, machine, profile, session, ledger, activeRound, cursor,
+		return BuildCabinetSnapshot(userId, machine, profile, session, ledger, ProjectActiveRound(latestRound),
+			latestRound?.BetAmount ?? 0m, cursor,
 			DateTime.UtcNow, requiresFullSnapshot: recoveryReason is not null, recoveryReason: recoveryReason ?? string.Empty);
 	}
 

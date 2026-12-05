@@ -27,7 +27,8 @@ window.CabinetStage = (function () {
             drawOutFrames:        Number(timing.drawOutFrames)        || 1,
             drawDurationFrames:   Number(timing.drawDurationFrames || timing.dealDurationFrames) || 11,
             drawRevealStartFrames:Number(timing.drawRevealStartFrames !== undefined ? timing.drawRevealStartFrames : (timing.dealBaseFrames || 5)) || 5,
-            shuffleFrameMs: Number(timing.shuffleFrameMs) || 100,
+            shuffleCycleTicks: Number(timing.shuffleCycleTicks) || 8,
+            shuffleFlipTicks: Number(timing.shuffleFlipTicks) || 2,
             lucky5ActiveMs: Number(timing.lucky5FlashDurationMs) || 1000
         };
 
@@ -44,7 +45,7 @@ window.CabinetStage = (function () {
     let _duDealerCard = null;
     let _activeDealToken = null;
     let _activeDrawToken = null;
-    let _activeShuffleToken = null;
+    let _activeShuffle = null;
     let _lucky5Token = null;
 
     function _normalizeSuit(value) {
@@ -306,16 +307,16 @@ window.CabinetStage = (function () {
     // _setButtonBackground and _buttonAsset removed to allow pure CSS buttons
 
     function _stopShuffle() {
-        const previousToken = _activeShuffleToken;
-        _activeShuffleToken = null;
-        document.querySelectorAll('.du-card-slot.du-shuffling').forEach(slotEl => {
-            slotEl.classList.remove('du-shuffling');
-        });
-        // Unregister the VSYNC-locked tick handler so the reel stops immediately
-        // and cannot fire after the token is nulled (prevents reveal stutter).
-        if (previousToken && typeof previousToken._handler === 'function') {
-            window.CabinetClock.unregisterHandler(previousToken._handler);
-        }
+        if (!_activeShuffle) return;
+        _activeShuffle.stop();
+        _activeShuffle.slot.classList.remove('du-shuffling');
+        _activeShuffle = null;
+    }
+
+    function pauseDoubleUpShuffle() {
+        const active = _activeShuffle;
+        _stopShuffle();
+        if (active) _applyCardFace(active.slot, active.frame, null, { requireFace: false });
     }
 
     function _ensureMainSlots() {
@@ -387,7 +388,7 @@ window.CabinetStage = (function () {
 
             slotEl.classList.remove('du-trail-card', 'du-shuffling', 'du-chall-in', 'du-challenger-card', 'lucky5-active');
             _setFaceDiagnostic(slotEl, false, '');
-            frame.classList.remove('dealer-card', 'lucky5-glow', 'du-flip-in', 'du-flip-out');
+            frame.classList.remove('dealer-card', 'lucky5-glow');
             label.textContent = '';
             img.innerHTML = _renderDomCard(null);
         }
@@ -486,8 +487,6 @@ window.CabinetStage = (function () {
 
             if (!slotEl || !frame || !label || !img) continue;
 
-            frame.classList.remove('du-flip-in', 'du-flip-out');
-
             if (card) {
                 _applyCardFace(slotEl, img, card, { requireFace: true });
             } else {
@@ -543,53 +542,12 @@ window.CabinetStage = (function () {
         }
 
         slotEl.classList.add('du-shuffling');
-
-        // VSYNC-locked reel cadence: one flip cycle = flip-out → swap face → flip-in.
-        // The cycle length is derived from shuffleFrameMs (30ms → ~2 ticks @ 60Hz),
-        // split into fixed half-cycle phases so the transition is stutter-free and
-        // stops cleanly on the server-provided result (no nested delayTicks).
-        const frameMs = Number(_config.shuffleFrameMs) || 30;
-        const cycleTicks = Math.max(2, window.CabinetClock.msToTicks(frameMs));
-        const outPhaseTicks = Math.max(1, Math.round(cycleTicks * 0.45));
-        const inPhaseTicks = Math.max(1, cycleTicks - outPhaseTicks);
-        const frameEl = _duFrame(slotEl);
         let lastCode = '';
-        let phaseTicks = 0;
-        let phase = 'in'; // start in the "face visible" phase so the first swap is clean
-
-        const currentShuffleToken = {};
-        _activeShuffleToken = currentShuffleToken;
-
-        const shuffleTickHandler = function () {
-            if (_activeShuffleToken !== currentShuffleToken) return;
-
-            phaseTicks++;
-            if (phase === 'in') {
-                if (phaseTicks >= inPhaseTicks) {
-                    phaseTicks = 0;
-                    phase = 'out';
-                    if (frameEl) {
-                        frameEl.classList.remove('du-flip-in');
-                        frameEl.classList.add('du-flip-out');
-                    }
-                }
-            } else {
-                if (phaseTicks >= outPhaseTicks) {
-                    phaseTicks = 0;
-                    phase = 'in';
-                    lastCode = _pickShuffleCode(codes, lastCode);
-                    img.innerHTML = _renderDomCard(_asCard(lastCode));
-                    if (frameEl) {
-                        frameEl.classList.remove('du-flip-out');
-                        frameEl.classList.add('du-flip-in');
-                    }
-                }
-            }
-        };
-
-        window.CabinetClock.registerHandler(shuffleTickHandler);
-        // Store the handler so _stopShuffle can unregister it cleanly.
-        currentShuffleToken._handler = shuffleTickHandler;
+        const stop = window.CabinetPace.shuffleCard(img, () => {
+            lastCode = _pickShuffleCode(codes, lastCode);
+            _applyCardFace(slotEl, img, lastCode, { requireFace: false });
+        }, _config.shuffleCycleTicks, _config.shuffleFlipTicks);
+        _activeShuffle = { slot: slotEl, frame: img, stop };
     }
 
     function configure(overrides) {
@@ -607,7 +565,8 @@ window.CabinetStage = (function () {
             drawOutFrames: _config.drawOutFrames,
             drawDurationFrames: _config.drawDurationFrames,
             drawRevealStartFrames: _config.drawRevealStartFrames,
-            shuffleFrameMs: _config.shuffleFrameMs,
+            shuffleCycleTicks: _config.shuffleCycleTicks,
+            shuffleFlipTicks: _config.shuffleFlipTicks,
             lucky5ActiveMs: _config.lucky5ActiveMs
         };
     }
@@ -964,6 +923,7 @@ window.CabinetStage = (function () {
         clearAllHolds,
         initButtonAssets,
         enterDoubleUp,
+        pauseDoubleUpShuffle,
         updateDoubleUpTrail,
         shuffleChallenger,
         exitDoubleUp,

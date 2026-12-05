@@ -14,7 +14,7 @@ python tools/agents/test_deploy_scope.py
 dotnet publish server/src/Lucky5.Api -c Release
 ```
 
-The browser fixture starts the real ASP.NET host on loopback with temporary in-memory accounts and fixed test entropy. It covers 2,650 → 2,500 reserved → 150 charged on DRAW, 650 → 650 reserved → zero charged on DRAW, and a winning hand through the automatic double-up board. The winning test collects 100,000 credits after intentionally losing the first response. It verifies that the retry uses the same command ID and the cabinet receives only one payout. Browser failure traces and screenshots are written to the ignored `artifacts/playwright` directory.
+The browser fixture starts the real ASP.NET host on loopback with temporary in-memory accounts and fixed test entropy. It covers 2,650 → 2,500 reserved → 150 charged on DRAW, 650 → 650 reserved → zero charged on DRAW, and a winning hand through the automatic double-up board. The winning test starts at 10,100, doubles the award to 101,000 and collects it after intentionally losing the first response. It verifies that the retry uses the same command ID and the cabinet receives only one payout. It preserves 10,100 on the idle meter, then reserves the 10,000 minimum on the next BET. The test also waits for the reel to stop on the BIG or SMALL input before the API reveals the challenger. Browser failure traces and screenshots are written to the ignored `artifacts/playwright` directory.
 
 ### PostgreSQL and Redis
 

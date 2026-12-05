@@ -327,7 +327,7 @@ The defining feel of the double-up:
 
 | Step                             | Time              | Animation                                                                 |
 | -------------------------------- | ----------------- | ------------------------------------------------------------------------- |
-| Card cycle                       | t=0 → indefinite | Slot 2 (or next empty slot) cycles random card faces every 60 ms          |
+| Card cycle                       | t=0 → indefinite | Slot 2 or the next empty slot cycles faces every eight 60 Hz ticks (about 133 ms)          |
 | Player presses `BIG`/`SMALL` | t=X               | Snap to current card frame + 1 (deterministic from server seed `Noise`) |
 | Reveal                           | t=X → X+150      | Brief flash/glow on the locked card                                       |
 | Resolve                          | t=X+150 → X+400  | Win: cyan glow + chime. Lose: red flash + buzzer. SafeFail: yellow flash. |
