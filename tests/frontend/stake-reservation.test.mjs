@@ -14,13 +14,13 @@ function snapshot(version, reserved = 100, phase = 'idle') {
     return { state_version: version, sequence_number: version, game_state: phase,
         credits: { machine_credits: 200 - reserved, reserved_stake: reserved, reservation_id: reserved ? 'reservation-1' : null,
             reservation_expires_utc: reserved ? '2030-01-01T00:00:00Z' : null, stake: 100 },
-        session: {}, hand: { round_id: phase === 'hold' ? 'round-1' : null, cards: ['AS', 'KH', 'QC', 'JD', '9S'] } };
+        session: { session_id: 'session-1' }, hand: { round_id: phase === 'hold' ? 'round-1' : null, cards: ['AS', 'KH', 'QC', 'JD', '9S'] } };
 }
 function runtime() {
     const storage = new Map();
     const c = { console, crypto: webcrypto, Date, setTimeout: cb => cb(),
         sessionStorage: { getItem: k => storage.get(k), setItem: (k,v) => storage.set(k,v), removeItem: k => storage.delete(k) },
-        currentUsername: 'player', machineId: 1, clientStateVersion: 0, clientSequenceNumber: 0, _lastAppliedStateVersion: 0,
+        currentUsername: 'player', machineId: 1, clientStateVersion: 0, clientSequenceNumber: 0, cabinetSessionId: null, _lastAppliedStateVersion: 0,
         _pendingCabinetCommand: null, _cabinetCommandBusy: false, _deferredCabinetSnapshot: null,
         reservedStake: 0, reservationId: null, reservationExpiresUtc: null, currentBet: 0,
         balance: 200, walletBalance: 0, gameState: 'idle', currentHandRank: null,
@@ -63,6 +63,7 @@ test('BET reserves server credits before DEAL and mirrors the server reservation
     c.balance = 0; // Reserved money does not need to exist in available credits again.
     await c.doDeal();
     assert.equal(c.requests[1].command.command_type, 'deal');
+    assert.equal(c.requests[1].command.session_id, 'session-1');
     assert.equal(c.requests[1].command.payload.reservation_id, 'reservation-1');
     assert.equal(c.requests[1].command.payload.bet_amount, 100);
     assert.equal(c.gameState, 'hold');

@@ -17,6 +17,8 @@ This is the implementation backlog. Baseline observations refer to [commit 71f2b
 
 Read the [gameplay reference](LUCKY5_AUTHORITATIVE_GAMEPLAY_REFERENCE.md), [machine guide](MACHINE_BEHAVIOR_REFERENCE.md), [module boundaries](MODULAR_ARCHITECTURE_AND_CONFIG_SCHEMA.md), [tuning notes](../mem.md) and [RTP handoff](RTP_CLEANROOM_IMPLEMENTATION_HANDOFF.md). Where documentation, tests and code disagree, record the observed path and use the decisions above as acceptance criteria.
 
+The [verification guide](ONLINE_GAME_VERIFICATION.md) records implementation checks, the balance comparison and open release gates.
+
 ## Evidence at the baseline
 
 | Finding | Evidence and engineering implication |

@@ -97,9 +97,10 @@ jobs:
           Server__LoopbackOnly: 'true'
           ConnectionStrings__SignalR: 127.0.0.1:6379
           Logging__LogLevel__Default: Warning
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           export LUCKY5_BOOTSTRAP_ADMIN_PASSWORD="$LUCKY5_FIXTURE_ADMIN_PASSWORD"
-          PGPASSWORD=lucky5_ci_fixture psql -h 127.0.0.1 -U postgres -d postgres -c 'CREATE DATABASE lucky5_cluster'
+          docker exec "$POSTGRES_CONTAINER" createdb -U postgres lucky5_cluster
           export LUCKY5_DATABASE_CONNECTION="${LUCKY5_TEST_POSTGRES/Database=lucky5/Database=lucky5_cluster}"
           dotnet run --project server/tools/Lucky5.Database -- create-admin admin
           PORT=5072 dotnet run --project server/src/Lucky5.Api --no-build --no-launch-profile > /tmp/lucky5-node-a.log 2>&1 &

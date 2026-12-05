@@ -56,6 +56,16 @@ const collection = await api(1, transfer, agent.token, {
 });
 assert.equal(collection.poolBalance, 7500);
 assert.equal(collection.walletBalance, 2500);
+const dates = new URLSearchParams({
+    from: new Date(Date.now() - 60000).toISOString(),
+    until: new Date(Date.now() + 60000).toISOString()
+});
+const reconcile = 'Agent/' + agent.id + '/credits/reconciliation?' + dates;
+const totals = await api(0, reconcile, agent.token);
+assert.equal(totals.openingBalance, 0);
+assert.equal(totals.closingBalance, 7500);
+assert.equal(totals.discrepancy, 0);
+assert.equal(totals.receiptCount, 3);
 await api(0, 'Agent/' + agent.id + '/credits', other.token, undefined, 401);
 await api(1, 'Agent/' + other.id + '/users/' + player.userId + '/transfer', other.token,
     { requestId: randomUUID(), amount: -10, reason: 'Out of scope' }, 401);
@@ -129,6 +139,13 @@ try {
     assert.equal(audit[0].action, 'credit.transfer');
     const older = await api(0, 'Admin/audit?action=credit.transfer&beforeSequence=' + audit[0].sequenceNumber, admin);
     assert(older.every(row => row.sequenceNumber < audit[0].sequenceNumber));
+    const denials = await api(1, 'Admin/audit?outcome=denied&action=operator.request', admin);
+    assert(denials.length >= 2);
+    const csv = await fetch(new URL('/api/Admin/audit.csv?action=credit.transfer', roots[0]), {
+        headers: { Authorization: 'Bearer ' + admin }
+    });
+    assert.equal(csv.status, 200);
+    assert.match(await csv.text(), /credit.transfer/);
     console.log('Two API nodes passed pool accounting, scope, deposit deduplication, seat reconnect, notification and forced settlement.');
 } finally {
     await browser.close();
