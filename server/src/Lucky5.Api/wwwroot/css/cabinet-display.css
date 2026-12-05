@@ -281,3 +281,29 @@
 .cab-btn.fh-target .hold-label { display: none; }
 .cab-btn.is-switch .switch-label,
 .cab-btn.fh-target .fh-label { display: inline; }
+
+@keyframes cabinet-card-settle {
+    from { opacity: 0; transform: scale(0.975); }
+    to { opacity: 1; transform: scale(1); }
+}
+
+#game-screen.active #card-area :is(.card-deal-thump, .card-draw-thump, .du-chall-in .du-card-frame) {
+    animation: cabinet-card-settle var(--cabinet-card-settle, 183.333ms) ease-out both;
+}
+
+#game-screen.active #card-area :is(.card-deal-thump, .card-draw-thump) .card-face {
+    animation: none;
+}
+
+#game-screen.active #action-row #btn-deal:not(:disabled, :active) {
+    box-shadow: inset 0 1px 0 #ffffff65, 0 0.42cqh 0 #100f0e, 0 0.9cqh 1.2cqh #0009 !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #game-screen.active #card-area,
+    #game-screen.active #card-area :is(.card-deal-thump, .card-draw-thump, .du-chall-in .du-card-frame) {
+        animation: none;
+    }
+
+    #game-screen.active #lucky5-flash { visibility: hidden; }
+}

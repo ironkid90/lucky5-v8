@@ -174,7 +174,9 @@ public sealed record CabinetCreditsDto(
     [property: JsonPropertyName("reservation_expires_utc"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     DateTime? ReservationExpiresUtc = null,
     [property: JsonPropertyName("last_played_stake")]
-    string LastPlayedStake = "0");
+    string LastPlayedStake = "0",
+    [property: JsonPropertyName("repeat_stake")]
+    string RepeatStake = "0");
 
 public sealed record CabinetJackpotDto(
     [property: JsonPropertyName("full_house")]

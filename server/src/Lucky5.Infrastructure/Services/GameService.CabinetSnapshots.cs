@@ -40,7 +40,8 @@ public sealed partial class GameService
 		var pendingWin = activeRound?.PendingWinAmount ?? 0m;
 		var roundBet = activeRound?.BetAmount ?? 0m;
 		var jackpot = SnapshotJackpots(ledger);
-		var message = BuildCabinetMessage(gameState, pendingWin, session);
+		var repeatStake = gameState == "idle" ? GetRepeatStake(machine, session, lastPlayedStake) : 0m;
+		var message = BuildCabinetMessage(gameState, pendingWin, session, repeatStake);
 		var doubleUpSession = activeRound?.DoubleUpSession;
 		var bonusPresentation = BuildCabinetBonusPresentation(gameState, activeRound, doubleUpSession, pendingWin);
 
@@ -94,7 +95,8 @@ public sealed partial class GameService
 				ReservedStake: ToDecimalString(session.ReservedStake),
 				ReservationId: session.ReservationId,
 				ReservationExpiresUtc: session.ReservationExpiresUtc,
-				LastPlayedStake: ToDecimalString(lastPlayedStake)),
+				LastPlayedStake: ToDecimalString(lastPlayedStake),
+				RepeatStake: ToDecimalString(repeatStake)),
 			Hand: new CabinetHandDto(
 				Cards: handCards,
 				ResultCards: resultCards,
@@ -131,7 +133,7 @@ public sealed partial class GameService
 				FourOfAKindB: ToDecimalString(jackpot.FourOfAKindB),
 				ActiveFourOfAKindSlot: jackpot.ActiveFourOfAKindSlot == 0 ? "A" : "B",
 				StraightFlush: ToDecimalString(jackpot.StraightFlush)),
-			Buttons: BuildCabinetButtons(gameState, handCards.Length, session, activeRound, requiresFullSnapshot),
+			Buttons: BuildCabinetButtons(gameState, handCards.Length, session, activeRound, repeatStake > 0m, requiresFullSnapshot),
 			Presentation: new CabinetPresentationStateDto(
 				LayoutProfile: "portrait_720x1280",
 				SkinId: "lebanese_retro_v1",
@@ -286,9 +288,9 @@ public sealed partial class GameService
 		};
 	}
 
-	private static IReadOnlyList<CabinetButtonStateDto> BuildCabinetButtons(string gameState, int cardCount, MachineSessionState session, ActiveRoundStateDto? activeRound, bool recoveryRequired)
+	private static IReadOnlyList<CabinetButtonStateDto> BuildCabinetButtons(string gameState, int cardCount, MachineSessionState session, ActiveRoundStateDto? activeRound, bool canRepeat, bool recoveryRequired)
 	{
-		var enabled = BuildCabinetEnabledButtonSet(gameState, cardCount, session, activeRound, recoveryRequired);
+		var enabled = BuildCabinetEnabledButtonSet(gameState, cardCount, session, activeRound, canRepeat, recoveryRequired);
 		string[] buttonIds =
 		[
 			"menu", "bet", "deal_draw", "cancel_hold", "hold_0", "hold_1", "hold_2", "hold_3", "hold_4",
@@ -300,7 +302,7 @@ public sealed partial class GameService
 			.ToArray();
 	}
 
-	private static HashSet<string> BuildCabinetEnabledButtonSet(string gameState, int cardCount, MachineSessionState session, ActiveRoundStateDto? activeRound, bool recoveryRequired)
+	private static HashSet<string> BuildCabinetEnabledButtonSet(string gameState, int cardCount, MachineSessionState session, ActiveRoundStateDto? activeRound, bool canRepeat, bool recoveryRequired)
 	{
 		var buttons = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "menu", "back_to_lobby", "logout" };
 		if (recoveryRequired)
@@ -342,9 +344,12 @@ public sealed partial class GameService
 		{
 			buttons.Add("bet");
 			buttons.Add("cash_in");
+			if (canRepeat)
+				buttons.Add("deal_draw");
 			if (!session.IsMachineClosed && session.ReservedStake > 0m && session.ReservationId.HasValue)
 			{
 				buttons.Add("deal_draw");
+				buttons.Add("cancel_hold");
 				// The Full House jackpot rank can only be adjusted via HOLD[0]
 				// AFTER a bet has been placed (armed state). In the backend snapshot,
 				// we enable it if the session has credits, but the frontend
@@ -412,12 +417,13 @@ public sealed partial class GameService
 			["snapshot"] = snapshot
 		};
 
-	private static string BuildCabinetMessage(string gameState, decimal pendingWin, MachineSessionState session)
+	private static string BuildCabinetMessage(string gameState, decimal pendingWin, MachineSessionState session, decimal repeatStake)
 	{
 		return gameState switch
 		{
 			"idle" when session.MachineCredits <= 0m && session.ReservedStake <= 0m => "INSERT COIN",
 			"idle" when session.ReservedStake > 0m => "PRESS DEAL",
+			"idle" when repeatStake > 0m => "PRESS DEAL TO REPEAT",
 			"idle" => "PLACE YOUR BET",
 			"dealing" => "SELECT HOLDS",
 			"drawn" when pendingWin > 0m => "WIN BONUS",

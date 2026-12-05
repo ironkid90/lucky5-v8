@@ -112,7 +112,7 @@ for (const scenario of [
             const commandResponse = type => page.waitForResponse(response =>
                 response.request().method() === 'POST'
                 && new URL(response.url()).pathname.toLowerCase() === '/api/game/cabinet/command'
-                && response.request().postDataJSON().command_type === type);
+                && response.request().postDataJSON().command_type === type, { timeout: 15000 });
             const drawn = commandResponse('draw');
             await deal.click();
             const response = await drawn;
@@ -167,12 +167,13 @@ for (const scenario of [
                 expect(Number((await readSnapshot()).credits.pending_win_amount)).toBe(0);
                 expect(Number((await readSnapshot()).credits.last_played_stake)).toBe(scenario.stake);
                 await expect(page.locator('#stake-display span')).toHaveText('10,100');
-                await expect(deal).toBeDisabled();
+                await expect(deal).toBeEnabled({ timeout: 15000 });
+                expect(Number((await readSnapshot()).credits.repeat_stake)).toBe(10100);
 
                 await bet.click();
+                await expect.poll(async () => Number((await readSnapshot()).credits.reserved_stake)).toBe(10000);
                 await expect(deal).toBeEnabled({ timeout: 15000 });
                 await expect(page.locator('#stake-display span')).toHaveText('10,000');
-                expect(Number((await readSnapshot()).credits.reserved_stake)).toBe(10000);
 
                 await deal.click();
                 await expect.poll(async () => (await readSnapshot()).game_state).toBe('hold');
@@ -216,8 +217,36 @@ for (const scenario of [
                 await expect(status).toBeEmpty();
                 await expect(betLabel).toBeVisible();
 
+                await expect(deal).toBeEnabled({ timeout: 15000 });
+                const beforeRepeat = await readSnapshot();
+                expect(Number(beforeRepeat.credits.repeat_stake)).toBe(10000);
+                let committedRepeat;
+                await page.route('**/api/Game/cabinet/command', async route => {
+                    const command = route.request().postDataJSON();
+                    if (command.command_type !== 'repeat_deal' || committedRepeat) return route.continue();
+                    expect(command.payload).toEqual({ bet_amount: 10000 });
+                    const committed = (await (await route.fetch()).json()).data;
+                    expect(committed.accepted).toBe(true);
+                    committedRepeat = { commandId: command.command_id, roundId: committed.action_result.roundId };
+                    await route.abort('failed');
+                });
+                const repeated = commandResponse('repeat_deal');
+                await deal.click();
+                const repeatResponse = await repeated;
+                expect(repeatResponse.request().postDataJSON().command_id).toBe(committedRepeat.commandId);
+                const repeatReceipt = (await repeatResponse.json()).data;
+                expect(repeatReceipt.status).toBe('duplicate');
+                expect(repeatReceipt.action_result.roundId).toBe(committedRepeat.roundId);
+                const repeatedHand = await readSnapshot();
+                expect(repeatedHand.game_state).toBe('hold');
+                expect(Number(repeatedHand.credits.reserved_stake)).toBe(0);
+                expect(Number(repeatedHand.credits.machine_credits)).toBe(Number(beforeRepeat.credits.machine_credits) - 10000);
+                expect(Number(repeatedHand.credits.stake)).toBe(10000);
+                await expect(deal).toBeEnabled({ timeout: 15000 });
+
                 await page.locator('#btn-menu').click();
                 await page.locator('#game-back-lobby').click();
+                await page.locator('#admin-modal-btn-confirm').click();
                 await expect(page.locator('#lobby-screen.active')).toBeVisible();
             }
             expect(pageErrors).toEqual([]);

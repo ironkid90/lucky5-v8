@@ -27,7 +27,7 @@ window.CabinetStage = (function () {
             drawOutFrames:        Number(timing.drawOutFrames)        || 1,
             drawDurationFrames:   Number(timing.drawDurationFrames || timing.dealDurationFrames) || 11,
             drawRevealStartFrames:Number(timing.drawRevealStartFrames !== undefined ? timing.drawRevealStartFrames : (timing.dealBaseFrames || 5)) || 5,
-            shuffleCycleTicks: Number(timing.shuffleCycleTicks) || 8,
+            shuffleCycleTicks: Number(timing.shuffleCycleTicks) || 12,
             shuffleFlipTicks: Number(timing.shuffleFlipTicks) || 2,
             lucky5ActiveMs: Number(timing.lucky5FlashDurationMs) || 1000
         };
@@ -571,6 +571,11 @@ window.CabinetStage = (function () {
         };
     }
 
+    function animateCardReveal(slot, className, settleTicks) {
+        slot.style.setProperty('--cabinet-card-settle', `${settleTicks * 1000 / 60}ms`);
+        slot.classList.add(className);
+    }
+
     function renderHand(cardArray, heldIndexes) {
         if (!_ensureMainSlots()) return;
 
@@ -633,6 +638,7 @@ window.CabinetStage = (function () {
             const cards = Array.isArray(cardArray) ? cardArray.map(_asCard) : [];
             const baseFrames = Math.max(0, Number(_config.dealBaseFrames) || 5);
             const staggerFrames = Math.max(1, Number(_config.staggerFrames) || 12);
+            const settleTicks = Math.round(Number(_config.dealDurationFrames) || 11);
 
             const dealToken = {};
             _activeDealToken = dealToken;
@@ -684,14 +690,11 @@ window.CabinetStage = (function () {
                     slotEl.classList.remove('card-pre-deal');
                     slotEl.classList.remove('card-draw-thump');
                     void slotEl.offsetWidth; // force reflow for fresh animation
-                    slotEl.classList.add('card-deal-thump');
+                    animateCardReveal(slotEl, 'card-deal-thump', settleTicks);
 
                     completedCount++;
                     if (completedCount === cards.length && onComplete) {
-                        window.CabinetClock.delayTicks(
-                            Math.round((Number(_config.dealDurationFrames) || 11)),
-                            onComplete
-                        );
+                        window.CabinetClock.delayTicks(settleTicks, onComplete);
                     }
                 });
             });
@@ -747,6 +750,7 @@ window.CabinetStage = (function () {
 
         let completedCount = 0;
         let unheldSeqIndex = 0;
+        const settleTicks = Math.round(Number(_config.drawDurationFrames) || 11);
         cards.forEach((card, i) => {
             if (_activeDrawToken !== drawToken) return;
             if (held.has(i)) return; // Already handled — held cards stay put
@@ -776,14 +780,11 @@ window.CabinetStage = (function () {
                 slotEl.classList.remove('card-pre-draw');
                 slotEl.classList.remove('card-deal-thump');
                 void slotEl.offsetWidth;
-                slotEl.classList.add('card-draw-thump');
+                animateCardReveal(slotEl, 'card-draw-thump', settleTicks);
 
                 completedCount++;
                 if (completedCount === pending && onComplete) {
-                    window.CabinetClock.delayTicks(
-                        Math.round((Number(_config.drawDurationFrames) || 11)),
-                        onComplete
-                    );
+                    window.CabinetClock.delayTicks(settleTicks, onComplete);
                 }
             });
         });
@@ -848,7 +849,7 @@ window.CabinetStage = (function () {
 
         const revealSlot = _duSlot(view.revealIndex);
         if (revealSlot) {
-            revealSlot.classList.add('du-chall-in');
+            animateCardReveal(revealSlot, 'du-chall-in', _config.dealDurationFrames);
         }
 
         if (challenger && challenger.code === '5S') {

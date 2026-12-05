@@ -24,6 +24,7 @@ window.CabinetState = (function () {
             currentBet: 0,
             reservedStake: 0,
             reservationId: null,
+            repeatStake: 0,
             reservationExpiresUtc: null,
             commandBusy: false,
             winAmount: 0,
@@ -190,6 +191,7 @@ window.CabinetState = (function () {
             walletBalance: typeof walletBalance !== 'undefined' ? _safeNumber(walletBalance, 0) : 0,
             reservedStake: typeof reservedStake !== 'undefined' ? reservedStake : 0,
             reservationId: typeof reservationId !== 'undefined' ? reservationId : null,
+            repeatStake: typeof repeatStake !== 'undefined' ? repeatStake : 0,
             reservationExpiresUtc: typeof reservationExpiresUtc !== 'undefined' ? reservationExpiresUtc : null,
             commandBusy: typeof _cabinetCommandBusy !== 'undefined' && (_cabinetCommandBusy || betRampRunning),
             currentBet: typeof currentBet !== 'undefined' ? _safeNumber(currentBet, 5000) : 5000,
@@ -224,7 +226,9 @@ window.CabinetState = (function () {
         return {
             machineClosed,
             canBet: !locked && !machineClosed && (machine.gameState === 'idle' || machine.gameState === 'doubleup'),
-            canDeal: !locked && !machineClosed && ((machine.gameState === 'idle' && Boolean(machine.reservationId) && machine.reservedStake > 0) || machine.gameState === 'hold'),
+            canDeal: !locked && !machineClosed
+                && (machine.gameState === 'hold' || (machine.gameState === 'idle'
+                    && ((Boolean(machine.reservationId) && machine.reservedStake > 0) || machine.repeatStake > 0))),
             // Allow holds during 'hold' phase, OR allow HOLD[0] during 'idle' for FH-rank adjustment
             // if the machine is armed (has taken a bet).
             canHold: (index) => {

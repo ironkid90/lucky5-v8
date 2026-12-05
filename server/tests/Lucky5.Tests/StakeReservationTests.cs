@@ -21,6 +21,7 @@ public static class StakeReservationTests
             (nameof(DuplicateConflictAndStaleCommandsAsync), DuplicateConflictAndStaleCommandsAsync),
             (nameof(DealConsumesExactlyOnceAsync), DealConsumesExactlyOnceAsync),
             (nameof(ConcurrentDealCommandsAsync), ConcurrentDealCommandsAsync),
+            (nameof(RepeatDealUsesLastWagerAsync), RepeatDealUsesLastWagerAsync),
             (nameof(LastHandAsync), LastHandAsync),
             (nameof(WrongStaleAndMismatchedReservationAsync), WrongStaleAndMismatchedReservationAsync),
             (nameof(LegacyDealGuardAsync), LegacyDealGuardAsync),
@@ -119,6 +120,45 @@ public static class StakeReservationTests
         Check(results.Count(result => result.Accepted) == 1, "Distinct concurrent DEAL commands at the same version must have exactly one winner.");
         Check(f.Store.ActiveRounds.Count == 1 && f.BetCount == 1, "Concurrent DEAL must persist exactly one round and one debit.");
         await f.CheckBalancesAsync(f.Funding - f.MinBet, 0m);
+    }
+
+    private static async Task RepeatDealUsesLastWagerAsync()
+    {
+        var f = await Fixture.CreateAsync();
+        var ct = CancellationToken.None;
+        Check(!(await f.SendAsync("repeat_deal", Bet(f.MinBet))).Accepted, "Repeat needs a previously played wager.");
+        await f.ReserveAsync(f.MaxBet);
+        var first = await f.SendAsync("deal", Bet(f.MaxBet, f.Session.ReservationId));
+        Accepted(first);
+        var firstId = first.Snapshot!.Hand.RoundId!.Value;
+        var finished = await f.Service.DrawAsync(f.UserId, new DrawRequest(firstId, []), ct);
+        if (finished.WinAmount > 0m)
+            await f.Service.CashoutDoubleUpAsync(f.UserId, firstId, ct);
+
+        var opening = f.Session.MachineCredits;
+        var ready = await f.Service.GetCabinetSnapshotAsync(f.UserId, f.MachineId, ct);
+        Check(ready.Credits.RepeatStake == f.MaxBet.ToString(CultureInfo.InvariantCulture)
+            && ready.Buttons.Single(button => button.Id == "deal_draw").Enabled, "Idle DEAL should offer the last funded wager.");
+        Check(!(await f.SendAsync("repeat_deal", Bet(f.MinBet))).Accepted, "A mismatched repeat amount must reject.");
+        await f.ReserveAsync(f.MinBet);
+        Check(!(await f.SendAsync("repeat_deal", Bet(f.MaxBet))).Accepted, "A new reservation must take priority.");
+        await f.CancelAsync();
+
+        // Existing balances can cover a minimum wager but cannot cover the old maximum.
+        f.Session.MachineCredits = f.MinBet;
+        var poor = await f.Service.GetCabinetSnapshotAsync(f.UserId, f.MachineId, ct);
+        Check(poor.Credits.RepeatStake == "0" && !poor.Buttons.Single(button => button.Id == "deal_draw").Enabled,
+            "Unavailable repeat should require an explicitly selected lower wager.");
+        Check(!(await f.SendAsync("repeat_deal", Bet(f.MaxBet))).Accepted && f.BetCount == 1,
+            "An unaffordable repeat must leave the balance and round count alone.");
+        f.Session.MachineCredits = opening;
+
+        var command = await f.CommandAsync("repeat_deal", Bet(f.MaxBet));
+        var results = await Task.WhenAll(f.SubmitAsync(command), f.NewService().SubmitCabinetCommandAsync(f.UserId, command, ct));
+        Check(results.All(result => result.Accepted) && results.Any(result => result.Status == "duplicate")
+            && results[0].Snapshot?.Hand.RoundId == results[1].Snapshot?.Hand.RoundId, "Repeat retries must replay a single round.");
+        Check(f.Store.ActiveRounds.Count == 2 && f.BetCount == 2, "Repeat must create exactly one round and debit.");
+        await f.CheckBalancesAsync(opening - f.MaxBet, 0m);
     }
 
     private static async Task LastHandAsync()

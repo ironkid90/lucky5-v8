@@ -52,7 +52,9 @@
 - Deck-wide shadow burst on first card landing (`.card-area-thump`)
 - `enterDoubleUp()` / `updateDoubleUpTrail()` / `exitDoubleUp()`: DU mode lifecycle
 - All timing via `CabinetClock.delayTicks()` with frame counts from `_config`
-- The double-up reel uses `shuffleCycleTicks: 8` and `shuffleFlipTicks: 2` from `game-config.js`. BIG and SMALL stop the animated reel before the server returns the challenger.
+- The double-up reel uses `shuffleCycleTicks: 12` and `shuffleFlipTicks: 2` from `game-config.js`. The 12-tick cadence matches deal and draw. BIG and SMALL stop the reel before the server returns the challenger.
+- The final display layer shares the settle animation across deal, draw and challenger reveals. The stage passes the duration in cabinet ticks. Reduced motion keeps the waiting card stationary and hides the screen flash.
+- `last_played_stake` is the played amount shown at idle. `repeat_stake` is the exact amount DEAL can charge now without a reservation. BET starts a new selection rather than repeating.
 - The red Lucky5 status follows the confirmed protection flag. The screen flash and card outlines run independently on the cabinet clock.
 
 ## Key Files

@@ -51,6 +51,7 @@ let balance = 0;
 let walletBalance = 0;
 let currentBet = 0;
 let lastPlayedStake = 0;
+let repeatStake = 0;
 let reservedStake = 0;
 let reservationId = null;
 let reservationExpiresUtc = null;
@@ -689,6 +690,7 @@ function resetGameRuntimeState({ clearSelection = false } = {}) {
     clientStateVersion = 0;
     clientSequenceNumber = 0;
     lastPlayedStake = 0;
+    repeatStake = 0;
     cabinetSessionId = null;
     _lastAppliedStateVersion = 0;
     _pendingCabinetCommand = null;
@@ -957,6 +959,7 @@ function applyCabinetSnapshot(snapshot) {
     });
 
     lastPlayedStake = parseCabinetNumber(readCabinetField(credits, 'lastPlayedStake', 'last_played_stake'), lastPlayedStake);
+    repeatStake = parseCabinetNumber(readCabinetField(credits, 'repeatStake', 'repeat_stake'));
     syncStakeReservation(credits);
     const snapshotGameState = String(readCabinetField(snapshot, 'gameState', 'game_state') || 'idle').toLowerCase();
     if (reservedStake > 0 && reservationId) {
@@ -1225,10 +1228,12 @@ function refreshIdleMachineState(messageText = null, type = 'win') {
         } else {
             showMessage(getMachineCloseMessage(), 'win');
         }
+    } else if (reservationId || repeatStake > 0) {
+        showMessage(idleStakePrompt());
     } else if (balance > 0 && machineCanCashOut) {
         showMessage(`CASH OUT AVAILABLE AT ${formatNum(machineCashOutThreshold)}`, 'win');
     } else if (balance > 0) {
-        showMessage('PLACE YOUR BET');
+        showMessage(idleStakePrompt());
     } else {
         showMessage('CASH IN FROM MENU');
     }
@@ -1923,6 +1928,11 @@ function cycleJackpotRank() {
     showIdleTitle(true);
 }
 
+function idleStakePrompt() {
+    if (reservationId && reservedStake > 0) return 'PRESS DEAL OR CANCEL';
+    return repeatStake > 0 ? 'PRESS DEAL TO REPEAT' : 'PLACE YOUR BET';
+}
+
 function setButtonStates() {
     const betBtn = $('#btn-bet');
     const dealBtn = $('#btn-deal');
@@ -1957,8 +1967,7 @@ function setButtonStates() {
         betBtn.classList.remove('is-switch');
     }
 
-    // DEAL enabled during idle only if bet is set (ramp complete or last-hand), or during hold phase
-    const betReady = Boolean(reservationId) && reservedStake > 0;
+    const betReady = (Boolean(reservationId) && reservedStake > 0) || repeatStake > 0;
     dealBtn.disabled = !(gameState === 'idle' && betReady || gameState === 'hold') || machineClosed;
     cancelBtn.disabled = gameState !== 'hold' && !(gameState === 'idle' && reservationId);
     bigBtn.disabled = !(isDoubleUp || canStartDoubleUpFromWin());
@@ -2024,16 +2033,19 @@ async function doBet() {
         // Credits and reservation are confirmed before the cosmetic stake ramp.
         const confirmed = reservedStake;
         if (ramp) {
-            for (let value = Math.max(1, Number(step)); value < confirmed; value += Math.max(1, Number(step))) {
+            const maxSteps = T.betRampMaxSteps || 12;
+            const tickFrames = T.betRampTickFrames || 3;
+            const displayStep = Math.max(1, step) * Math.ceil(confirmed / (Math.max(1, step) * maxSteps));
+            for (let value = displayStep; value < confirmed; value += displayStep) {
                 currentBet = value;
                 playPress();
                 updateStakeDisplay();
                 updatePaytable();
                 await new Promise(resolve => {
-                    if (window.CabinetClock && typeof CabinetClock.delayMs === 'function') {
-                        CabinetClock.delayMs(T.betRampTickMs, resolve);
+                    if (window.CabinetClock) {
+                        CabinetClock.delayTicks(tickFrames, resolve);
                     } else {
-                        setTimeout(resolve, T.betRampTickMs);
+                        setTimeout(resolve, tickFrames * 1000 / 60);
                     }
                 });
             }
@@ -2411,7 +2423,7 @@ function restoreRoundFromSnapshot(snapshot) {
         renderCards(cards, false);
         updateWinIndicator(0);
         updateWinAmountDisplay(0);
-        showMessage('PLACE YOUR BET');
+        showMessage(idleStakePrompt());
         CabinetClock.delayMs(T.postLossIdleTitleMs || 2500, () => {
             if (gameState === 'idle') showIdleTitle();
         });
@@ -2429,9 +2441,8 @@ async function doDeal() {
             await fetchAndRestoreFromSnapshot();
         } catch (error) {
             showMessage(error.message, 'lose');
-            return;
         }
-        if (gameState !== 'idle' && gameState !== 'hold') return;
+        return;
     }
     if (gameState === 'idle') {
         if (!machineJoined) {
@@ -2443,9 +2454,9 @@ async function doDeal() {
                 console.warn('Machine join unavailable; continuing without realtime sync.');
             }
         }
-        // The server is authoritative for stake reservation and draw funding.
-        // Do not pre-charge or require a client-side 2x balance.
-        if (!reservationId || reservedStake <= 0) {
+        const hasReservation = Boolean(reservationId) && reservedStake > 0;
+        const stake = hasReservation ? reservedStake : repeatStake;
+        if (stake <= 0) {
             showMessage('PLACE YOUR BET FIRST', 'lose');
             return;
         }
@@ -2463,9 +2474,9 @@ async function doDeal() {
         duDealerCard = null;
 
         try {
-            const snapshot = await submitCabinetCommand('deal', {
-                bet_amount: reservedStake, reservation_id: reservationId
-            });
+            const snapshot = hasReservation
+                ? await submitCabinetCommand('deal', { bet_amount: stake, reservation_id: reservationId })
+                : await submitCabinetCommand('repeat_deal', { bet_amount: stake });
             const result = buildRoundSnapshotFromCabinetSnapshot(snapshot);
             if (!result || !Array.isArray(result.cards)) {
                 throw new Error(`Deal response missing cards (keys: ${Object.keys(result || {}).join(',')})`);
@@ -2495,12 +2506,17 @@ async function doDeal() {
                 }
             });
         } catch (e) {
-            showMessage(e.message, 'lose');
             gameState = 'idle';
             if (window.CabinetState) CabinetState.setPresentationLocked(false);
+            try {
+                await fetchAndRestoreFromSnapshot();
+                if (e.definitive) showMessage(e.message, 'lose');
+            } catch (_) {
+                showMessage(e.message, 'lose');
+                showIdleTitle();
+                updateIdleOverlayVisibility();
+            }
             setButtonStates();
-            showIdleTitle();
-            updateIdleOverlayVisibility();
         } finally {
             _flushDeferredServerSnapshot();
         }
@@ -2812,7 +2828,7 @@ function startShuffle() {
     if (!face) return;
     frame.classList.add('du-shuffle-active');
     const stop = CabinetPace.shuffleCard(frame, () => { face.src = randomCardSrc(); },
-        T.shuffleCycleTicks || 8, T.shuffleFlipTicks || 2);
+        T.shuffleCycleTicks || 12, T.shuffleFlipTicks || 2);
     stopFallbackShuffle = () => {
         stop();
         face.src = CARD_BACK_SRC;
@@ -3193,7 +3209,7 @@ function exitDoubleUp() {
         updatePaytable();
         updateBonusBar(null);
         updateWinIndicator(0);
-        showMessage('PLACE YOUR BET');
+        showMessage(idleStakePrompt());
         showIdleTitle();
     }
 }
@@ -3461,7 +3477,7 @@ async function mainTakeHalf() {
             updatePaytable();
             updateBonusBar(null);
             updateWinAmountDisplay(0);
-            showMessage(machineSessionClosed ? getMachineCloseMessage('take-score') : 'PLACE YOUR BET');
+            showMessage(machineSessionClosed ? getMachineCloseMessage('take-score') : idleStakePrompt());
             showIdleTitle();
             updateIdleOverlayVisibility();
         } else {
@@ -4872,6 +4888,7 @@ async function initGame(options = {}) {
     reservationExpiresUtc = null;
     currentBet = 0;
     lastPlayedStake = 0;
+    repeatStake = 0;
     try {
         const [machineData, rulesData] = await Promise.all([
             apiCall('GET', GAME_CONFIG.api.machines),

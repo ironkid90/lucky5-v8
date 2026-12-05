@@ -463,7 +463,7 @@ public sealed partial class GameService(IDataStore store, IEntropyGenerator entr
 		=> NormalizeCabinetCommandType(commandType) switch
 		{
 			"cash_in" or "cash_out" => "credits_updated",
-			"deal" or "draw" or "take_score" => "round_updated",
+			"deal" or "repeat_deal" or "draw" or "take_score" => "round_updated",
 			"double_up_start" or "double_up_guess" or "double_up_switch" or "swap_double_up_card" or "take_half" => "double_up_updated",
 			"jackpot_rank_change" => "jackpot_updated",
 			"join_machine" or "leave_machine" => "session_visibility_changed",

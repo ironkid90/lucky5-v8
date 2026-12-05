@@ -394,6 +394,9 @@ public sealed partial class GameService
 			case "deal":
 				return await DealAsync(userId, new DealRequest(command.MachineId, GetRequiredDecimalPayload(command.Payload, "bet_amount"), command.Payload.ContainsKey("reservation_id") ? GetRequiredGuidPayload(command.Payload, "reservation_id") : null), cancellationToken);
 
+			case "repeat_deal":
+				return await RepeatDealAsync(userId, command.MachineId, GetRequiredDecimalPayload(command.Payload, "bet_amount"), cancellationToken);
+
 			case "draw":
 				return await DrawAsync(userId, new DrawRequest(GetRequiredGuidPayload(command.Payload, "round_id"), GetRequiredIntArrayPayload(command.Payload, "hold_indexes")), cancellationToken);
 
@@ -783,6 +786,7 @@ public sealed partial class GameService
             or "reserve_stake"
             or "cancel_stake"
 			or "deal"
+			or "repeat_deal"
 			or "draw"
 			or "hold"
 			or "clear_holds"

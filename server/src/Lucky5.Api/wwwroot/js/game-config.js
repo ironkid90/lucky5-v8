@@ -86,7 +86,7 @@ const GAME_CONFIG = Object.freeze({
         get drawRevealStartMs()  { return Math.round(this.drawRevealStartFrames * 1000 / 60); },
 
         // Double-up reel and reveal at 60 cabinet ticks per second.
-        shuffleCycleTicks:       8, // 133ms between faces
+        shuffleCycleTicks:      12, // 200ms between faces, the same cadence as deal and draw
         shuffleFlipTicks:        2, // two ticks each for closing and opening
         duRevealTicks:          15, // 250ms between the response and challenger
         duWinHoldTicks:         54, // 900ms before the next slot
@@ -94,9 +94,8 @@ const GAME_CONFIG = Object.freeze({
         duProtectedSwitchTicks: 30, // 500ms for the switched 5♠ flash
 
         // Bet Ramp timing
-        betRampTickMs:         50,  // 50ms per step tick
-        betRampStep:          100,  // 100 credits per step
-        betRampSettleMs:      200,  // 200ms settle after ramp completes
+        betRampTickFrames:      3,  // 50ms per displayed step
+        betRampMaxSteps:       12,
 
         // Win collection / drain-to-credits
         //   Duration scales with amount: ~1.5s at 500K, ~60s at 40M.

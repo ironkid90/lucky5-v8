@@ -237,9 +237,10 @@ window.CabinetPace = (function () {
     }
 
     function shuffleCard(frame, replaceFace, cycleTicks, flipTicks) {
+        if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return () => {};
         const clock = window.CabinetClock;
         const start = clock.getTickCount();
-        const cycle = Math.max(4, Math.trunc(Number(cycleTicks)) || 8);
+        const cycle = Math.max(4, Math.trunc(Number(cycleTicks)) || 12);
         const flip = Math.min(Math.floor((cycle - 1) / 2), Math.max(1, Math.trunc(Number(flipTicks)) || 2));
         const faceTicks = cycle - 2 * flip;
         const hiddenTick = faceTicks + flip;

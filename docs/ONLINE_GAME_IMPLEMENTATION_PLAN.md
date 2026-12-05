@@ -9,7 +9,7 @@ This is the implementation backlog. Baseline observations refer to [commit 71f2b
 | Product decision | Required behavior |
 |---|---|
 | Funding | Operator-managed credits. Admins fund pools. Agents fund and collect available wallets of assigned players. Admins handle corrections and reversals. |
-| Last hand | BET reserves once, DEAL consumes it, DRAW charges up to one stake from remaining machine credits. An accepted hand can finish with a zero draw ante. |
+| Last hand and repeat | BET starts at the tier minimum or the below-minimum last hand. DEAL consumes any reservation. With an idle funded seat and no reservation, DEAL can repeat the last played stake at its exact amount. DRAW charges up to one stake from available machine credits and can finish with a zero ante. |
 | Double-up | After a positive award, show the win, then auto-open the dealer board. Allow eligible TAKE HALF and TAKE SCORE during the transition. Every guess is explicit. |
 | Kent | An initial-deal non-flush positional straight increments the counter once. Keep progress across misses. The third hit pays and resets the Kent pool and counter according to the profile. |
 | Abandonment | Preserve the seat for five minutes. On expiry use the last acknowledged holds, finish the hand, collect any pending award without a new guess, return available credits and release the seat. |
@@ -22,6 +22,8 @@ The [verification guide](ONLINE_GAME_VERIFICATION.md) records implementation che
 ## Cabinet visual fidelity milestone
 
 Complete the cabinet display pass before taking up the remaining release gates. Use scalable labels and numerals, distinct wager and payout colors, and legible, tactile controls. Verify that an eligible SWITCH places a durable red status below the paytable, that reloading restores it from the server, and that settling clears it. Keep the funded browser journeys and cabinet clock regressions in the verification run. [Design, findings and device QA](CABINET_VISUAL_FIDELITY.md)
+
+The repeat-wager follow-up gives idle DEAL a server-confirmed amount and puts the deal, replacement, and double-up reveal on the same card treatment. The next engineering milestone is journal reconciliation across wallet, machine, reservation, progressive and settlement accounts. [Verification and open release gates](ONLINE_GAME_VERIFICATION.md)
 
 ## Evidence at the baseline
 
@@ -55,6 +57,7 @@ Complete the cabinet display pass before taking up the remaining release gates. 
 2. Keep wallet, machine available, reservation, pending award and theoretical paytable as distinct fields. First BET reserves the minimum or the remaining below-minimum balance. Further presses advance one configured increment and wrap at the tier maximum. Reject off-ladder normal wagers. If the next wager is unaffordable, retain the accepted stake and explain why.
 3. Make the ramp visual. One accepted press sends one reservation command; animating each tick sends none. Preserve the reservation identity through lost acknowledgment, cancel, replacement, expiry and leave. Render the paytable against the confirmed stake after the ramp.
 4. Enable DEAL from a valid reservation even with zero available credits. Charge DRAW on the server at `min(originalStake, remainingAvailable)`. Return the actual charged amount and remove the conflicting browser check.
+5. Project `credits.repeat_stake` independently of the last played stake shown on the cabinet. When it is available, an idle DEAL sends one `repeat_deal` command for that exact amount. Revalidate it in the deal transaction. Require BET to select a lower stake when the last amount is unaffordable.
 
 **Gate:** Cash in 2,650 on Hamra; reserve 2,500 with 150 available; DEAL once with 150 still available; DRAW for 150. With exactly 2,500, DRAW costs zero. With only 650, reserve and deal the 650 final hand. Retry each request and verify one round, one wager and the expected ledger entries. Repeat first wager, maximum/wrap, cancel, and unaffordable increment at all three tiers.
 

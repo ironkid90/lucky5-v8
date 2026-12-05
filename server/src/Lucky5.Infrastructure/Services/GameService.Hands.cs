@@ -21,6 +21,25 @@ public sealed partial class GameService
             return await DealCoreAsync(userId, request, cancellationToken);
         });
 
+	private Task<DealResultDto> RepeatDealAsync(Guid userId, int machineId, decimal expectedStake, CancellationToken cancellationToken)
+		=> WithSessionGateAsync(userId, machineId, cancellationToken, async () =>
+		{
+			var machine = await RequireMachineAsync(machineId);
+			var session = await RequireMachineSessionAsync(userId, machineId, createIfMissing: true);
+			var latestRound = await store.GetLatestRoundAsync(userId, machineId);
+			var stake = GetRepeatStake(machine, session, latestRound?.BetAmount ?? 0m);
+			if (stake == 0m || stake != expectedStake)
+				throw new InvalidOperationException("Last stake is unavailable. Press BET to select a wager.");
+
+			return await DealCoreAsync(userId, new DealRequest(machineId, stake), cancellationToken);
+		});
+
+	private static decimal GetRepeatStake(Machine machine, MachineSessionState session, decimal previousStake)
+		=> machine.IsOpen && !session.IsMachineClosed && session.ReservedStake == 0m
+			&& MachineWagerRules.IsAllowedStake(machine, previousStake, session.MachineCredits)
+			? previousStake
+			: 0m;
+
 	private async Task<DealResultDto> DealCoreAsync(Guid userId, DealRequest request, CancellationToken cancellationToken)
 	{
 		var machine = await RequireMachineAsync(request.MachineId);
