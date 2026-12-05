@@ -328,7 +328,6 @@ function preloadAllAssets() {
             if (fillEl) fillEl.style.width = pct + '%';
             if (textEl) textEl.textContent = `LOADING ${loaded}/${total}`;
             if (loaded >= total) {
-                clearTimeout(timeoutTimer);
                 finishPreload();
             }
         }
@@ -3629,8 +3628,8 @@ async function setupSignalR() {
     hubConnection.on('LobbyMachinesUpdated', (machines) => {
         if (!Array.isArray(machines)) return;
         AVAILABLE_GAMES = machines.map(machine => {
-            const minBet = window.SERVER_RULES && window.SERVER_RULES.minStake !== undefined ? window.SERVER_RULES.minStake : machine.minBet;
-            const maxBet = window.SERVER_RULES && window.SERVER_RULES.maxStake !== undefined ? window.SERVER_RULES.maxStake : machine.maxBet;
+            const minBet = machine.minBet;
+            const maxBet = machine.maxBet;
             const isOccupied = Boolean(machine.isOccupied);
             const spectatorCount = Number(machine.spectatorCount) || 0;
             let status = 'playable';
@@ -3826,8 +3825,8 @@ async function loadAvailableMachines() {
     try {
         const machineData = await apiCall('GET', GAME_CONFIG.api.lobbyMachines);
         AVAILABLE_GAMES = machineData.map(machine => {
-            const minBet = window.SERVER_RULES && window.SERVER_RULES.minStake !== undefined ? window.SERVER_RULES.minStake : machine.minBet;
-            const maxBet = window.SERVER_RULES && window.SERVER_RULES.maxStake !== undefined ? window.SERVER_RULES.maxStake : machine.maxBet;
+            const minBet = machine.minBet;
+            const maxBet = machine.maxBet;
             const isOccupied = Boolean(machine.isOccupied);
             const spectatorCount = Number(machine.spectatorCount) || 0;
             let status = 'playable';
@@ -4904,10 +4903,7 @@ async function initGame(options = {}) {
         paytable = rulesData.payoutMultipliers;
         if (configRulesResponse && configRulesResponse.configured) {
             window.SERVER_RULES = configRulesResponse.rules;
-            machines.forEach(m => {
-                if (window.SERVER_RULES.minStake !== undefined) m.minBet = window.SERVER_RULES.minStake;
-                if (window.SERVER_RULES.maxStake !== undefined) m.maxBet = window.SERVER_RULES.maxStake;
-            });
+            // Machine listings are authoritative for per-cabinet limits.
         } else {
             window.SERVER_RULES = null;
         }

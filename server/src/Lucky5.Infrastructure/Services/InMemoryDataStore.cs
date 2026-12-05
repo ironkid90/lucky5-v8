@@ -1,6 +1,7 @@
 namespace Lucky5.Infrastructure.Services;
 
 using Lucky5.Domain.Entities;
+using Microsoft.Extensions.Configuration;
 using Lucky5.Domain.Game.CleanRoom;
 using System.Collections.Concurrent;
 using System.Linq;
@@ -8,8 +9,11 @@ using System.Threading;
 
 public sealed class InMemoryDataStore
 {
-    public InMemoryDataStore()
+    private readonly IConfiguration? configuration;
+
+    public InMemoryDataStore(IConfiguration? configuration = null)
     {
+        this.configuration = configuration;
         PreSeedData();
     }
 
@@ -98,7 +102,7 @@ public sealed class InMemoryDataStore
         {
             Id = adminId,
             Username = "admin",
-            PasswordHash = BCrypt.Net.BCrypt.HashPassword("admin123"),
+            PasswordHash = BCrypt.Net.BCrypt.HashPassword(HostedQaConfiguration.SeedPassword(configuration, "HostedQa:AdminPassword", "admin123")),
             PhoneNumber = "+96100000000",
             Role = "Admin",
             IsOtpVerified = true
@@ -121,7 +125,7 @@ public sealed class InMemoryDataStore
         {
             Id = testId,
             Username = "tester",
-            PasswordHash = BCrypt.Net.BCrypt.HashPassword("password"),
+            PasswordHash = BCrypt.Net.BCrypt.HashPassword(HostedQaConfiguration.SeedPassword(configuration, "HostedQa:TesterPassword", "password")),
             PhoneNumber = "+96101000000",
             Role = "Player",
             IsOtpVerified = true

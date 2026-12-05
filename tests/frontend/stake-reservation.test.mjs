@@ -131,3 +131,7 @@ test('leave releases reservation even when realtime is disconnected', async () =
     assert.equal(c.requests.at(-1).command.command_type, 'cancel_stake');
     assert.equal(c.reservationId, null);
 });
+
+test('global configuration never replaces machine-specific stake limits', () => {
+    assert.doesNotMatch(source, /SERVER_RULES\.(?:minStake|maxStake)/);
+});

@@ -142,6 +142,10 @@ window.CabinetState = (function () {
         return get();
     }
 
+    function setPresentationLocked(locked) {
+        return updatePresentation({ locked: Boolean(locked) });
+    }
+
     function updateLayout(nextLayout) {
         const cabinet = nextLayout || {};
         const zones = cabinet.zones || {};
@@ -248,6 +252,7 @@ window.CabinetState = (function () {
         subscribe,
         updateMachine,
         updatePresentation,
+        setPresentationLocked,
         updateLayout,
         syncFromRuntime,
         selectors
