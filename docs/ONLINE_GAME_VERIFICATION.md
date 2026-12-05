@@ -50,7 +50,7 @@ dotnet run --project server/tools/Lucky5.Database -- import-snapshot /private/lu
 
 The import accepts a version 2 application snapshot into an empty database. It compares individual wallet and credit balances, machine available and reserved credits, agent pools, and round obligations before committing. A synthetic rehearsal preserved two sessions with 230.50 available credits and a 2,500 reservation, one dealt hand, one audit entry, and three ledger entries. Databases produced directly by the historical SQL scripts still need a source-specific migration rehearsal.
 
-Start an investigation with the command ID, state version, machine and round. With a configured OpenTelemetry metrics endpoint, the `Lucky5.Cabinet` meter exports command counts and duration. Admins can review completed hand replay at `GET /api/Admin/rounds/{roundId}/replay`, audit at `GET /api/Admin/audit` or `/api/Admin/audit.csv`, and agent period totals at `GET /api/Agent/{agentId}/credits/reconciliation`. Audit pagination uses `beforeSequence`. Reconciliation dates use an inclusive start and exclusive end in UTC. Operators can filter and export audit rows from the standalone overview screen. The agent page reconciles one pool through its immutable receipts.
+Start an investigation with the command ID, state version, machine and round. With a configured OpenTelemetry metrics endpoint, the `Lucky5.Cabinet` meter exports command counts and duration. Admins can review completed hand replay at `GET /api/Admin/rounds/{roundId}/replay`, audit at `GET /api/Admin/audit` or `/api/Admin/audit.csv`, and agent period totals at `GET /api/Agent/{agentId}/credits/reconciliation`. Audit pagination uses `beforeSequence`. Reconciliation dates use an inclusive start and exclusive end in UTC. Operators can filter and export audit rows from the standalone overview screen. The agent page filters receipts by request or player, exports the scoped statement, and reconciles one pool through its immutable receipts. The user details show the actor and previous and new agent for each recorded assignment.
 
 ## Balance comparison
 
@@ -69,5 +69,5 @@ The sample exercised two closes under the tiered limits and none under 40M. Prog
 - Measure longer samples with dedicated close and jackpot fixtures, compare the operator results, and select the production rules. The current round pins the variant, rule version and close threshold.
 - Sign off on physical Android Chrome or an accelerated emulator. The reported mobile run used a Pixel 7 touch profile in Chromium.
 - Rehearse import and rollback with authorized deployment data and run a single-cabinet canary.
-- Extend the period reconciliation from the operator pool to a unified journal covering wallet, machine, reservations, progressive pools and game settlement. Add remaining operator receipt search and account history views.
+- Extend the period reconciliation from the operator pool to a unified journal covering wallet, machine, reservations, progressive pools and game settlement.
 - Keep Wild Witch behind its own validation and rollout gate.

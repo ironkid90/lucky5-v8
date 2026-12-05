@@ -206,13 +206,17 @@
         return this.get('/api/admin/audit?' + new URLSearchParams({ ...filters, take: take || 50 }));
     };
 
-    AdminApiClient.prototype.exportAudit = async function exportAudit(filters) {
+    AdminApiClient.prototype.downloadCsv = async function downloadCsv(path, filters) {
         var session = AdminSession.get();
-        var response = await this.fetchImpl(this.baseUrl + '/api/admin/audit.csv?' + new URLSearchParams(filters), {
+        var response = await this.fetchImpl(this.baseUrl + path + '?' + new URLSearchParams(filters), {
             headers: { Accept: 'text/csv', Authorization: 'Bearer ' + session.accessToken }
         });
-        if (!response.ok) throw new AdminApiError('Could not export audit', { status: response.status });
+        if (!response.ok) throw new AdminApiError('Could not export the current view', { status: response.status });
         return response.blob();
+    };
+
+    AdminApiClient.prototype.exportAudit = function exportAudit(filters) {
+        return this.downloadCsv('/api/admin/audit.csv', filters);
     };
 
     /* ---------------------------------------------------------- */
@@ -292,8 +296,12 @@
         return this.get('/api/agent/' + encodeURIComponent(agentId) + '/credits/reconciliation?' + query);
     };
 
-    AdminApiClient.prototype.getCreditStatement = function getCreditStatement(agentId) {
-        return this.get('/api/agent/' + encodeURIComponent(agentId) + '/credits?take=100');
+    AdminApiClient.prototype.getCreditStatement = function getCreditStatement(agentId, filters = {}) {
+        return this.get('/api/agent/' + encodeURIComponent(agentId) + '/credits?' + new URLSearchParams(filters));
+    };
+
+    AdminApiClient.prototype.exportCreditStatement = function exportCreditStatement(agentId, filters) {
+        return this.downloadCsv('/api/agent/' + encodeURIComponent(agentId) + '/credits.csv', filters);
     };
 
     AdminApiClient.prototype.reverseCredit = function reverseCredit(agentId, request) {

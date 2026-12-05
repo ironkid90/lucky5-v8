@@ -52,10 +52,10 @@ public sealed class OperatorCreditService(IDataStore store, Lucky5.Application.C
             -original.WalletDelta, reason, originalActorId, originalRequestId, ct);
     }
 
-    public async Task<IReadOnlyList<OperatorCreditReceipt>> ListAsync(Guid actorId, int agentId, int limit)
+    public async Task<IReadOnlyList<OperatorCreditReceipt>> ListAsync(Guid actorId, int agentId, int limit, OperatorCreditQuery? filter = null)
     {
         await RequireOperatorAsync(actorId, agentId, adminOnly: false);
-        return await store.ListOperatorCreditsAsync(agentId, Math.Clamp(limit, 1, 200));
+        return await store.ListOperatorCreditsAsync(agentId, Math.Clamp(limit, 1, 200), filter ?? new OperatorCreditQuery());
     }
 
     public Task<OperatorPoolReconciliation> ReconcileAsync(Guid actorId, int agentId, DateTimeOffset from,
@@ -65,8 +65,10 @@ public sealed class OperatorCreditService(IDataStore store, Lucky5.Application.C
         return store.ExecuteAtomicallyAsync(async () =>
         {
             await RequireOperatorAsync(actorId, agentId, adminOnly: false);
-            if (await store.GetAgentByIdAsync(agentId) is null) throw new KeyNotFoundException("Agent not found");
-            return await store.ReconcileOperatorPoolAsync(agentId, from.UtcDateTime, until.UtcDateTime);
+            var agent = await store.GetAgentByIdAsync(agentId) ?? throw new KeyNotFoundException("Agent not found");
+            var now = DateTimeOffset.UtcNow;
+            var report = await store.ReconcileOperatorPoolAsync(agentId, from.UtcDateTime, until.UtcDateTime);
+            return until >= now ? report with { ClosingBalance = agent.CreditPool } : report;
         }, ct);
     }
 
@@ -88,6 +90,16 @@ public sealed class OperatorCreditService(IDataStore store, Lucky5.Application.C
             return await store.ExecuteAtomicallyAsync(async () =>
             {
                 await RequireOperatorAsync(actorId, agentId, adminOnly: agentId == 0 || playerId is null || reversedRequestId.HasValue);
+                var existing = await store.FindOperatorCreditAsync(actorId, requestId);
+                if (existing is not null)
+                {
+                    if (existing.AgentId != agentId || existing.PlayerId != playerId || existing.PoolDelta != poolDelta
+                        || existing.WalletDelta != walletDelta || existing.Reason != reason
+                        || existing.ReversesActorId != reversedActorId || existing.ReversesRequestId != reversedRequestId)
+                        throw new InvalidOperationException("Request ID belongs to a different credit operation");
+                    return existing;
+                }
+
                 var agent = agentId == 0 ? null : await store.GetAgentByIdAsync(agentId)
                     ?? throw new KeyNotFoundException("Agent not found");
                 MemberProfile? wallet = null;
@@ -100,15 +112,6 @@ public sealed class OperatorCreditService(IDataStore store, Lucky5.Application.C
                         throw new UnauthorizedAccessException("Player is outside this agent's scope");
                 }
 
-                var existing = await store.FindOperatorCreditAsync(actorId, requestId);
-                if (existing is not null)
-                {
-                    if (existing.AgentId != agentId || existing.PlayerId != playerId || existing.PoolDelta != poolDelta
-                        || existing.WalletDelta != walletDelta || existing.Reason != reason
-                        || existing.ReversesActorId != reversedActorId || existing.ReversesRequestId != reversedRequestId)
-                        throw new InvalidOperationException("Request ID belongs to a different credit operation");
-                    return existing;
-                }
                 if (reversedActorId is Guid origin && reversedRequestId is Guid original
                     && await store.IsOperatorCreditReversedAsync(origin, original))
                     throw new InvalidOperationException("Receipt was already reversed");
@@ -150,7 +153,11 @@ public sealed class OperatorCreditService(IDataStore store, Lucky5.Application.C
                     await audit.AppendAsync(new Lucky5.Application.Contracts.AdminAuditWriteDto(actorId,
                         operatorUser!.Role, reversedRequestId.HasValue ? "credit.reverse" : recharge ? "credit.recharge" : playerId.HasValue ? "credit.transfer" : "credit.fund",
                         "operator_credit_receipt", requestId.ToString("D"),
-                        Reason: reason, Metadata: new Dictionary<string, string> { ["agentId"] = agentId.ToString() }), ct);
+                        Reason: reason, Metadata: new Dictionary<string, string>
+                        {
+                            ["agentId"] = agentId.ToString(),
+                            ["playerId"] = playerId?.ToString("D") ?? ""
+                        }), ct);
                 }
                 return entry;
             }, ct);

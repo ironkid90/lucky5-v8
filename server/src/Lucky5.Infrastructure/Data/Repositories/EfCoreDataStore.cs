@@ -161,9 +161,8 @@ public class EfCoreDataStore : IDataStore
             .ToListAsync();
     }
 
-    public async Task<IReadOnlyList<OperatorCreditReceipt>> ListOperatorCreditsAsync(int agentId, int limit)
-        => await _context.Set<OperatorCreditReceipt>().AsNoTracking()
-            .Where(receipt => receipt.AgentId == agentId).OrderByDescending(receipt => receipt.CreatedUtc).Take(limit).ToListAsync();
+    public async Task<IReadOnlyList<OperatorCreditReceipt>> ListOperatorCreditsAsync(int agentId, int limit, OperatorCreditQuery filter)
+        => await filter.Apply(_context.Set<OperatorCreditReceipt>().AsNoTracking(), agentId).Take(limit).ToListAsync();
 
     public async Task<OperatorPoolReconciliation> ReconcileOperatorPoolAsync(int agentId, DateTime from, DateTime until)
     {

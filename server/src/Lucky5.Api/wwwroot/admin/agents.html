@@ -189,14 +189,22 @@
                 }
             }
 
+            var statementRequest = 0;
+
+            function readStatementFilters() {
+                var form = document.getElementById('agent-credit-filter');
+                return Object.fromEntries([...new FormData(form)].filter(([, value]) => value.trim()));
+            }
+
             async function loadStatement() {
                 var view = document.getElementById('agent-credit-statement');
                 if (!view) return;
                 var agentId = currentAgentId;
+                var request = ++statementRequest;
                 try {
-                    var rows = await window.AdminApi.getCreditStatement(agentId);
-                    if (agentId !== currentAgentId || !view.isConnected) return;
-                    view.innerHTML = '<h3>Pool statement</h3>' +
+                    var rows = await window.AdminApi.getCreditStatement(agentId, readStatementFilters());
+                    if (request !== statementRequest || agentId !== currentAgentId || !view.isConnected) return;
+                    view.innerHTML =
                         (rows.length ? '<table class="admin-table"><thead><tr><th>Time</th><th>Receipt</th><th>Pool change</th><th>Pool balance</th><th>Wallet change</th><th>Reason</th></tr></thead><tbody>' +
                         rows.map(function (row, index) {
                             return '<tr><td>' + formatDate(row.createdUtc) + '</td><td>' + escapeHtml(row.requestId) +
@@ -372,7 +380,13 @@
                 }
 
                 body.innerHTML = usersHtml +
-                    '<div id="agent-credit-statement" class="admin-table-wrap"></div>' +
+                    '<h3>Pool statement</h3>' +
+                    '<form id="agent-credit-filter" class="admin-form-row">' +
+                        '<label>Receipt ID <input class="admin-input" name="requestId" /></label>' +
+                        '<label>Player ID <input class="admin-input" name="playerId" /></label>' +
+                        '<button class="admin-btn" type="submit">Find receipts</button>' +
+                        '<button class="admin-btn" type="button" id="agent-credit-export" title="Export up to 200 matching receipts">Export statement</button>' +
+                    '</form><div id="agent-credit-statement" class="admin-table-wrap"></div>' +
                     (isAdmin() ? '<button id="agent-fund-pool" class="admin-btn" type="button">Fund pool</button>' +
                     '<div class="admin-mt-16 admin-card" style="background:var(--admin-bg-elevated);border:1px solid var(--admin-border);border-radius:var(--admin-radius);padding:18px 20px;">' +
                         '<h3 style="margin:0 0 12px;font-size:15px;">Assign existing user</h3>' +
@@ -425,6 +439,23 @@
                         '</form>' +
                     '</div>';
 
+                document.getElementById('agent-credit-filter').addEventListener('submit', event => {
+                    event.preventDefault();
+                    loadStatement();
+                });
+                document.getElementById('agent-credit-export').addEventListener('click', async () => {
+                    try {
+                        var blob = await window.AdminApi.exportCreditStatement(currentAgentId, readStatementFilters());
+                        var url = URL.createObjectURL(blob);
+                        var link = document.createElement('a');
+                        link.href = url;
+                        link.download = 'lucky5-credit-statement.csv';
+                        link.click();
+                        setTimeout(() => URL.revokeObjectURL(url), 1000);
+                    } catch (error) {
+                        window.AdminShell.showToast(error.message, 'error');
+                    }
+                });
                 bindUsersModalEvents();
                 loadStatement();
             }

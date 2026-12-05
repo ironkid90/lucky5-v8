@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text;
 using Lucky5.Api.Models;
 using Lucky5.Application.Contracts;
 using Lucky5.Application.Dtos;
@@ -11,7 +13,8 @@ namespace Lucky5.Api.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
-public class AgentController(IAgentService agents, IAuthService auth, IDataStore store, OperatorCreditService credits) : ControllerBase
+public class AgentController(IAgentService agents, IAuthService auth, IDataStore store,
+    OperatorCreditService credits, IAdminAuditService audit) : ControllerBase
 {
     [HttpGet]
     public async Task<ActionResult<ApiResponse<IReadOnlyList<AgentDto>>>> GetAgents(CancellationToken ct)
@@ -29,8 +32,15 @@ public class AgentController(IAgentService agents, IAuthService auth, IDataStore
     [HttpPost]
     public async Task<ActionResult<ApiResponse<AgentDto>>> CreateAgent([FromBody] CreateAgentRequest request, CancellationToken ct)
     {
-        HttpContext.RequireAdminRole();
-        return Result(await agents.CreateAgentAsync(request, ct));
+        var admin = HttpContext.RequireAdminRole();
+        var agent = await store.ExecuteAtomicallyAsync(async () =>
+        {
+            var created = await agents.CreateAgentAsync(request, ct);
+            await audit.AppendAsync(new AdminAuditWriteDto(admin, "admin", "agent.create", "agent", created.Id.ToString()), ct);
+            return created;
+        }, ct);
+        Response.Headers.CacheControl = "no-store";
+        return Result(agent);
     }
 
     [HttpPost("{agentId:int}/load-credit")]
@@ -45,8 +55,27 @@ public class AgentController(IAgentService agents, IAuthService auth, IDataStore
             request.RequestId, request.Amount, request.Reason, ct));
 
     [HttpGet("{agentId:int}/credits")]
-    public async Task<ActionResult<ApiResponse<IReadOnlyList<OperatorCreditReceipt>>>> ListCredits(int agentId, [FromQuery] int take = 50)
-        => Result(await credits.ListAsync(HttpContext.RequireAgentOrAdminRole().UserId, agentId, take));
+    public async Task<ActionResult<ApiResponse<IReadOnlyList<OperatorCreditReceipt>>>> ListCredits(int agentId,
+        [FromQuery] OperatorCreditQuery filter, [FromQuery] int take = 50)
+        => Result(await credits.ListAsync(HttpContext.RequireAgentOrAdminRole().UserId, agentId, take, filter));
+
+    [HttpGet("{agentId:int}/credits.csv")]
+    public async Task<IActionResult> ExportCredits(int agentId, [FromQuery] OperatorCreditQuery filter)
+    {
+        var rows = await credits.ListAsync(HttpContext.RequireAgentOrAdminRole().UserId, agentId, 200, filter);
+        var csv = new StringBuilder("timestamp,actor,receipt,player,pool_delta,wallet_delta,operator_delta,pool_balance,wallet_balance,reason\r\n");
+        foreach (var receipt in rows)
+        {
+            var invariant = CultureInfo.InvariantCulture;
+            csv.AppendJoin(',', receipt.CreatedUtc.ToString("O", invariant), receipt.ActorId.ToString("D"),
+                receipt.RequestId.ToString("D"), receipt.PlayerId?.ToString("D") ?? "",
+                receipt.PoolDelta.ToString(invariant), receipt.WalletDelta.ToString(invariant),
+                receipt.OperatorFundingDelta.ToString(invariant), receipt.PoolBalance.ToString(invariant),
+                receipt.WalletBalance?.ToString(invariant) ?? "", CsvCell.Quote(receipt.Reason));
+            csv.Append("\r\n");
+        }
+        return File(Encoding.UTF8.GetBytes(csv.ToString()), "text/csv; charset=utf-8", "lucky5-credit-statement.csv");
+    }
 
     [HttpGet("{agentId:int}/credits/reconciliation")]
     public async Task<ActionResult<ApiResponse<OperatorPoolReconciliation>>> Reconcile(int agentId,
@@ -62,8 +91,19 @@ public class AgentController(IAgentService agents, IAuthService auth, IDataStore
     [HttpPost("{agentId:int}/assign-user/{assignUserId:guid}")]
     public async Task<ActionResult<ApiResponse<object>>> AssignUser(int agentId, Guid assignUserId, CancellationToken ct)
     {
-        HttpContext.RequireAdminRole();
-        await agents.AssignUserToAgentAsync(assignUserId, agentId, ct);
+        var admin = HttpContext.RequireAdminRole();
+        await store.ExecuteAtomicallyAsync(async () =>
+        {
+            var previous = (await store.GetUserByIdAsync(assignUserId))?.AgentId;
+            await agents.AssignUserToAgentAsync(assignUserId, agentId, ct);
+            await audit.AppendAsync(new AdminAuditWriteDto(admin, "admin", "user.assign_agent", "user", assignUserId.ToString("D"),
+                Metadata: new Dictionary<string, string>
+                {
+                    ["previousAgentId"] = previous?.ToString() ?? "",
+                    ["agentId"] = agentId.ToString()
+                }), ct);
+            return true;
+        }, ct);
         return Result<object>(new { assigned = true });
     }
 
@@ -82,10 +122,20 @@ public class AgentController(IAgentService agents, IAuthService auth, IDataStore
         var agentId = role.Equals("admin", StringComparison.OrdinalIgnoreCase)
             ? request.AgentId
             : (await store.GetAgentByUserIdAsync(actor))?.Id;
-        if (agentId is not int target || await store.GetAgentByIdAsync(target) is not { IsActive: true })
-            throw new UnauthorizedAccessException("An active agent is required");
-        await credits.RequireOperatorAsync(actor, target, adminOnly: false);
-        var profile = await auth.RegisterWithProfileAsync(request with { AgentId = target }, "player", ct);
+        var profile = await store.ExecuteAtomicallyAsync(async () =>
+        {
+            if (agentId is not int target || await store.GetAgentByIdAsync(target) is not { IsActive: true })
+                throw new UnauthorizedAccessException("An active agent is required");
+            await credits.RequireOperatorAsync(actor, target, adminOnly: false);
+            var created = await auth.RegisterWithProfileAsync(request with { AgentId = target }, "player", ct);
+            await audit.AppendAsync(new AdminAuditWriteDto(actor, role, "user.assign_agent", "user",
+                created.UserId.ToString("D"), Metadata: new Dictionary<string, string>
+                {
+                    ["previousAgentId"] = "",
+                    ["agentId"] = target.ToString()
+                }), ct);
+            return created;
+        }, ct);
         return Result<object>(new { profile });
     }
 

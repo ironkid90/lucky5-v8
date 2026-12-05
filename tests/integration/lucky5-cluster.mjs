@@ -154,6 +154,27 @@ async function verifyCluster() {
         await rejoined.evaluate(id => window.fixtureHub.invoke('LeaveMachine', id), machine);
         assert.equal((await api(0, snapshotPath, playerToken)).game_state, 'idle');
 
+        const receiptPath = 'Agent/' + agent.id + '/credits?requestId=' + funding.requestId + '&playerId=' + player.userId;
+        const matched = await api(0, receiptPath, agent.token);
+        assert.equal(matched.length, 1);
+        assert.equal(matched[0].requestId, funding.requestId);
+        await api(1, receiptPath, other.token, undefined, 401);
+        const statement = await fetch(new URL('/api/Agent/' + agent.id + '/credits.csv?requestId=' + funding.requestId, roots[0]), {
+            headers: { Authorization: 'Bearer ' + agent.token }
+        });
+        assert.equal(statement.status, 200);
+        assert.match(await statement.text(), /Player funding/);
+        await api(0, 'Agent/' + other.id + '/assign-user/' + player.userId, admin, {});
+        const history = await api(1, 'Admin/audit?action=user.assign_agent&targetId=' + player.userId, admin);
+        assert.equal(history.length, 2);
+        assert.equal(history[0].metadata.previousAgentId, String(agent.id));
+        assert.equal(history[0].metadata.agentId, String(other.id));
+        assert.equal(history[1].metadata.previousAgentId, '');
+        assert.equal(history[1].metadata.agentId, String(agent.id));
+        assert.deepEqual(await api(0, transfer, agent.token, funding), sent[0]);
+        await api(0, transfer, agent.token, { requestId: randomUUID(), amount: 1, reason: 'Previous assignment' }, 401);
+        assert.equal((await api(0, receiptPath, agent.token)).length, 1);
+
         const audit = await api(1, 'Admin/audit?action=credit.transfer&take=1', admin);
         assert.equal(audit.length, 1);
         assert.equal(audit[0].action, 'credit.transfer');
@@ -166,7 +187,23 @@ async function verifyCluster() {
         });
         assert.equal(csv.status, 200);
         assert.match(await csv.text(), /credit.transfer/);
-        console.log('Two API nodes passed pool accounting, scope, deposit deduplication, seat reconnect, notification and forced settlement.');
+        const adminPage = await browser.newPage();
+        await adminPage.goto(new URL('/admin/login.html', roots[0]).href);
+        await adminPage.locator('#admin-login-username').fill('admin');
+        await adminPage.locator('#admin-login-password').fill(adminPassword);
+        await adminPage.locator('#admin-login-submit').click();
+        await adminPage.waitForURL('**/admin/overview.html');
+        await adminPage.goto(new URL('/admin/agents.html', roots[0]).href);
+        await adminPage.getByRole('row').filter({ hasText: agent.name })
+            .getByRole('button', { name: 'View users' }).click();
+        await adminPage.getByLabel('Receipt ID').fill(funding.requestId);
+        await adminPage.getByRole('button', { name: 'Find receipts' }).click();
+        await adminPage.locator('#agent-credit-statement').getByText(funding.requestId, { exact: true }).waitFor();
+        const downloaded = adminPage.waitForEvent('download');
+        await adminPage.getByRole('button', { name: 'Export statement' }).click();
+        assert.equal((await downloaded).suggestedFilename(), 'lucky5-credit-statement.csv');
+
+        console.log('Two API nodes passed pool accounting, scope, deposit deduplication, seat reconnect, notification, forced settlement, reassignment history and browser statement export.');
         if (processes) console.log('Killed API A after DEAL committed and before the client received the reply. API B replayed the receipt and restarted API A recovered the same hand.');
     } finally {
         await browser.close();

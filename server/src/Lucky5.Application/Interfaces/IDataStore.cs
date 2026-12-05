@@ -36,7 +36,7 @@ public interface IDataStore
     Task CreateProfileAsync(MemberProfile profile);
     Task<IReadOnlyList<WalletLedgerEntry>> GetWalletLedgerEntriesAsync(Guid userId);
 
-    Task<IReadOnlyList<OperatorCreditReceipt>> ListOperatorCreditsAsync(int agentId, int limit)
+    Task<IReadOnlyList<OperatorCreditReceipt>> ListOperatorCreditsAsync(int agentId, int limit, OperatorCreditQuery filter)
         => throw new NotSupportedException();
     Task<OperatorPoolReconciliation> ReconcileOperatorPoolAsync(int agentId, DateTime from, DateTime until)
         => throw new NotSupportedException();

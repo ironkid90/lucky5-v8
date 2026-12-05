@@ -44,18 +44,11 @@ public sealed class AdminController(
         foreach (var row in records)
         {
             csv.AppendJoin(',', row.SequenceNumber.ToString(), row.CreatedUtc.ToString("O"), row.ActorUserId.ToString("D"),
-                CsvCell(row.ActorRole), CsvCell(row.Action), CsvCell(row.TargetType), CsvCell(row.TargetId),
-                row.MachineId?.ToString() ?? "", CsvCell(row.Outcome), CsvCell(row.Reason));
+                CsvCell.Quote(row.ActorRole), CsvCell.Quote(row.Action), CsvCell.Quote(row.TargetType), CsvCell.Quote(row.TargetId),
+                row.MachineId?.ToString() ?? "", CsvCell.Quote(row.Outcome), CsvCell.Quote(row.Reason));
             csv.Append("\r\n");
         }
         return File(System.Text.Encoding.UTF8.GetBytes(csv.ToString()), "text/csv; charset=utf-8", "lucky5-audit.csv");
-    }
-
-    private static string CsvCell(string text)
-    {
-        var trimmed = text.TrimStart();
-        if (trimmed.Length > 0 && trimmed[0] is '=' or '+' or '-' or '@') text = "'" + text;
-        return "\"" + text.Replace("\"", "\"\"") + "\"";
     }
 
     [HttpGet("users")]
@@ -110,6 +103,13 @@ public sealed class AdminController(
                 Outcome: "succeeded",
                 Reason: $"Created user {changed.Username} with role {changed.Role}",
                 Metadata: new Dictionary<string, string> { { "username", changed.Username }, { "role", changed.Role } }), cancellationToken);
+            if (changed.AgentId is int agentId)
+                await auditService.AppendAsync(new AdminAuditWriteDto(adminId, "admin", "user.assign_agent", "user",
+                    changed.UserId.ToString("D"), Metadata: new Dictionary<string, string>
+                    {
+                        ["previousAgentId"] = "",
+                        ["agentId"] = agentId.ToString()
+                    }), cancellationToken);
             return changed;
         }, cancellationToken);
 

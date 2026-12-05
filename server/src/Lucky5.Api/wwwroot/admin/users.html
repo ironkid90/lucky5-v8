@@ -534,8 +534,10 @@
                 body.innerHTML = '<div class="admin-loading-state"><span class="admin-spinner"></span> Loading user detail...</div>';
                 openModal('admin-user-detail-overlay');
 
-                window.AdminApi.getUserDetail(userId)
-                    .then(function (detail) {
+                Promise.all([
+                    window.AdminApi.getUserDetail(userId),
+                    window.AdminApi.listAudit(25, { action: 'user.assign_agent', targetType: 'user', targetId: userId })
+                ]).then(function ([detail, assignments]) {
                         if (!detail || !detail.user) {
                             body.innerHTML = '<p class="admin-error-state">User not found.</p>';
                             return;
@@ -575,6 +577,12 @@
                             });
                             roundsHtml += '</tbody></table>';
                         }
+
+                        var assignmentHistory = assignments.length ? '<h3>Assignment history</h3><ul>' +
+                            assignments.map(entry => '<li>' + formatDate(entry.createdUtc) + ' · ' +
+                                escapeHtml(entry.metadata?.previousAgentId || 'Unassigned') + ' → ' +
+                                escapeHtml(entry.metadata?.agentId || 'Unassigned') + ' · ' +
+                                escapeHtml(entry.actorUserId) + '</li>').join('') + '</ul>' : '';
 
                         var ledgerHtml = '';
                         if (detail.recentLedger && detail.recentLedger.length > 0) {
@@ -625,6 +633,7 @@
                             '<button class="admin-btn admin-btn-sm" data-action="recharge" data-user-id="' + user.userId + '" type="button">Recharge Bonus</button>' +
                             '<button class="admin-btn admin-btn-sm" data-action="force-end" data-user-id="' + user.userId + '" data-machine-id="' + escapeHtml(String(defaultMachineId)) + '" type="button">Force End Session</button>' +
                             '</div>' +
+                            assignmentHistory +
                             sessionsHtml +
                             roundsHtml +
                             ledgerHtml;

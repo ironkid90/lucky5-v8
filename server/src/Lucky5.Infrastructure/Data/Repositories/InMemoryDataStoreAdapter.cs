@@ -85,9 +85,8 @@ public class InMemoryDataStoreAdapter : IDataStore
         return Task.FromResult<IReadOnlyList<WalletLedgerEntry>>(entries);
     }
 
-    public Task<IReadOnlyList<OperatorCreditReceipt>> ListOperatorCreditsAsync(int agentId, int limit)
-        => Task.FromResult<IReadOnlyList<OperatorCreditReceipt>>(_store.OperatorCredits.Values
-            .Where(receipt => receipt.AgentId == agentId).OrderByDescending(receipt => receipt.CreatedUtc).Take(limit).ToArray());
+    public Task<IReadOnlyList<OperatorCreditReceipt>> ListOperatorCreditsAsync(int agentId, int limit, OperatorCreditQuery filter)
+        => Task.FromResult<IReadOnlyList<OperatorCreditReceipt>>(filter.Apply(_store.OperatorCredits.Values.AsQueryable(), agentId).Take(limit).ToArray());
 
     public Task<OperatorPoolReconciliation> ReconcileOperatorPoolAsync(int agentId, DateTime from, DateTime until)
     {
