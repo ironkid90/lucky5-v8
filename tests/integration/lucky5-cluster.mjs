@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { chromium } from 'playwright';
+import { startPublishedCluster } from './lucky5-managed-api.mjs';
 
 const roots = [process.env.LUCKY5_NODE_A, process.env.LUCKY5_NODE_B].map(value => new URL(value));
 assert(roots.every(url => ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)),
@@ -26,127 +27,148 @@ async function login(node, username, password) {
     return (await api(node, 'Auth/login', null, { username, password })).tokens.accessToken;
 }
 
-const admin = await login(0, 'admin', adminPassword);
-const agentAccounts = [];
-for (const prefix of ['a', 'b']) {
-    const code = prefix + tag;
-    const agent = await api(1, 'Agent', admin, { code, name: 'Cluster fixture ' + code, phoneNumber: phone });
-    assert(agent.initialPassword);
-    agentAccounts.push({ ...agent, token: await login(0, code, agent.initialPassword) });
-}
-const [agent, other] = agentAccounts;
-const player = await api(0, 'Admin/users/create', admin, {
-    username: 'player' + tag, role: 'player', password, phoneNumber: phone, agentId: agent.id
-});
-const competitor = await api(1, 'Admin/users/create', admin, {
-    username: 'competitor' + tag, role: 'player', password, phoneNumber: phone
-});
-const playerToken = await login(1, player.username, password);
-
-await api(0, 'Agent/' + agent.id + '/load-credit', admin, {
-    requestId: randomUUID(), amount: 10000, reason: 'Initial fixture funding'
-});
-const transfer = 'Agent/' + agent.id + '/users/' + player.userId + '/transfer';
-const funding = { requestId: randomUUID(), amount: 3000, reason: 'Player funding' };
-const sent = await Promise.all([api(0, transfer, agent.token, funding), api(1, transfer, agent.token, funding)]);
-assert.deepEqual(sent[0], sent[1]);
-assert.equal(sent[0].walletBalance, 3000);
-const collection = await api(1, transfer, agent.token, {
-    requestId: randomUUID(), amount: -500, reason: 'Player collection'
-});
-assert.equal(collection.poolBalance, 7500);
-assert.equal(collection.walletBalance, 2500);
-const dates = new URLSearchParams({
-    from: new Date(Date.now() - 60000).toISOString(),
-    until: new Date(Date.now() + 60000).toISOString()
-});
-const reconcile = 'Agent/' + agent.id + '/credits/reconciliation?' + dates;
-const totals = await api(0, reconcile, agent.token);
-assert.equal(totals.openingBalance, 0);
-assert.equal(totals.closingBalance, 7500);
-assert.equal(totals.discrepancy, 0);
-assert.equal(totals.receiptCount, 3);
-await api(0, 'Agent/' + agent.id + '/credits', other.token, undefined, 401);
-await api(1, 'Agent/' + other.id + '/users/' + player.userId + '/transfer', other.token,
-    { requestId: randomUUID(), amount: -10, reason: 'Out of scope' }, 401);
-
-const browser = await chromium.launch();
+const directory = process.env.LUCKY5_RELEASE_DIRECTORY;
+const processes = directory ? await startPublishedCluster(roots, directory) : null;
 try {
-    async function hub(node, token) {
-        const page = await browser.newPage();
-        await page.goto(roots[node].href);
-        await page.evaluate(async accessToken => {
-            window.fixtureEvents = [];
-            window.fixtureHub = new signalR.HubConnectionBuilder()
-                .withUrl('/CarrePokerGameHub', { accessTokenFactory: () => accessToken }).build();
-            window.fixtureHub.on('MachineStateUpdated', snapshot => window.fixtureEvents.push(snapshot));
-            await window.fixtureHub.start();
-        }, token);
-        return page;
-    }
-
-    const seated = await hub(0, playerToken);
-    await seated.evaluate(id => window.fixtureHub.invoke('JoinMachine', id), machine);
-    const contender = await hub(1, await login(0, competitor.username, password));
-    await assert.rejects(() => contender.evaluate(id => window.fixtureHub.invoke('JoinMachine', id), machine));
-
-    const snapshotPath = 'Game/machine/' + machine + '/cabinet-snapshot';
-    const commandPath = 'Game/cabinet/command';
-    const initial = await api(0, snapshotPath, playerToken);
-    function command(type, snapshot, payload) {
-        const id = randomUUID();
-        return {
-            message_type: 'cabinet_command', schema_version: 'cabinet.v1',
-            command_id: id, command_type: type, session_id: snapshot.session.session_id, machine_id: machine,
-            expected_state_version: snapshot.state_version, idempotency_key: id,
-            client_sequence_number: snapshot.sequence_number + 1, sent_at_utc: new Date().toISOString(), payload
-        };
-    }
-
-    const deposit = command('cash_in', initial, { amount: 2500 });
-    const replies = await Promise.all([api(0, commandPath, playerToken, deposit), api(1, commandPath, playerToken, deposit)]);
-    assert.deepEqual(replies.map(reply => reply.status).sort(), ['accepted', 'duplicate']);
-    const deposited = replies[0];
-    assert.equal(Number(deposited.snapshot.credits.wallet_balance), 0);
-    assert.equal(Number(deposited.snapshot.credits.machine_credits), 2500);
-
-    const reserved = await api(1, commandPath, playerToken, command('reserve_stake', deposited.snapshot, { bet_amount: 2500 }));
-    await seated.waitForFunction(version => window.fixtureEvents.some(snapshot => snapshot.state_version === version
-        && 'wallet_balance' in snapshot.credits), reserved.state_version, { timeout: 15000 });
-    await contender.evaluate(id => window.fixtureHub.invoke('JoinMachineAsSpectator', id), machine);
-    const deal = command('deal', reserved.snapshot, {
-        bet_amount: 2500, reservation_id: reserved.snapshot.credits.reservation_id
-    });
-    const dealt = await api(1, commandPath, playerToken, deal);
-    assert.equal(dealt.snapshot.game_state, 'hold');
-    const restored = await api(0, snapshotPath, playerToken);
-    assert.equal(restored.hand.round_id, dealt.snapshot.hand.round_id);
-    assert.equal(Number(restored.credits.machine_credits), 0);
-    assert.equal((await api(0, commandPath, playerToken, deal)).status, 'duplicate');
-    await contender.waitForFunction(version => window.fixtureEvents.some(snapshot => snapshot.state_version === version
-        && !('wallet_balance' in snapshot.credits)
-        && !('authenticated_user_id' in snapshot.session)), dealt.state_version, { timeout: 15000 });
-
-    const rejoined = await hub(1, playerToken);
-    await rejoined.evaluate(id => window.fixtureHub.invoke('JoinMachine', id), machine);
-    await seated.evaluate(id => window.fixtureHub.invoke('LeaveMachine', id), machine);
-    assert.equal((await api(1, snapshotPath, playerToken)).hand.round_id, restored.hand.round_id);
-    await rejoined.evaluate(id => window.fixtureHub.invoke('LeaveMachine', id), machine);
-    assert.equal((await api(0, snapshotPath, playerToken)).game_state, 'idle');
-
-    const audit = await api(1, 'Admin/audit?action=credit.transfer&take=1', admin);
-    assert.equal(audit.length, 1);
-    assert.equal(audit[0].action, 'credit.transfer');
-    const older = await api(0, 'Admin/audit?action=credit.transfer&beforeSequence=' + audit[0].sequenceNumber, admin);
-    assert(older.every(row => row.sequenceNumber < audit[0].sequenceNumber));
-    const denials = await api(1, 'Admin/audit?outcome=denied&action=operator.request', admin);
-    assert(denials.length >= 2);
-    const csv = await fetch(new URL('/api/Admin/audit.csv?action=credit.transfer', roots[0]), {
-        headers: { Authorization: 'Bearer ' + admin }
-    });
-    assert.equal(csv.status, 200);
-    assert.match(await csv.text(), /credit.transfer/);
-    console.log('Two API nodes passed pool accounting, scope, deposit deduplication, seat reconnect, notification and forced settlement.');
+    await verifyCluster();
 } finally {
-    await browser.close();
+    await processes?.stop();
+}
+
+async function verifyCluster() {
+    const admin = await login(0, 'admin', adminPassword);
+    const agentAccounts = [];
+    for (const prefix of ['a', 'b']) {
+        const code = prefix + tag;
+        const agent = await api(1, 'Agent', admin, { code, name: 'Cluster fixture ' + code, phoneNumber: phone });
+        assert(agent.initialPassword);
+        agentAccounts.push({ ...agent, token: await login(0, code, agent.initialPassword) });
+    }
+    const [agent, other] = agentAccounts;
+    const player = await api(0, 'Admin/users/create', admin, {
+        username: 'player' + tag, role: 'player', password, phoneNumber: phone, agentId: agent.id
+    });
+    const competitor = await api(1, 'Admin/users/create', admin, {
+        username: 'competitor' + tag, role: 'player', password, phoneNumber: phone
+    });
+    const playerToken = await login(1, player.username, password);
+
+    await api(0, 'Agent/' + agent.id + '/load-credit', admin, {
+        requestId: randomUUID(), amount: 10000, reason: 'Initial fixture funding'
+    });
+    const transfer = 'Agent/' + agent.id + '/users/' + player.userId + '/transfer';
+    const funding = { requestId: randomUUID(), amount: 3000, reason: 'Player funding' };
+    const sent = await Promise.all([api(0, transfer, agent.token, funding), api(1, transfer, agent.token, funding)]);
+    assert.deepEqual(sent[0], sent[1]);
+    assert.equal(sent[0].walletBalance, 3000);
+    const collection = await api(1, transfer, agent.token, {
+        requestId: randomUUID(), amount: -500, reason: 'Player collection'
+    });
+    assert.equal(collection.poolBalance, 7500);
+    assert.equal(collection.walletBalance, 2500);
+    const dates = new URLSearchParams({
+        from: new Date(Date.now() - 60000).toISOString(),
+        until: new Date(Date.now() + 60000).toISOString()
+    });
+    const reconcile = 'Agent/' + agent.id + '/credits/reconciliation?' + dates;
+    const totals = await api(0, reconcile, agent.token);
+    assert.equal(totals.openingBalance, 0);
+    assert.equal(totals.closingBalance, 7500);
+    assert.equal(totals.discrepancy, 0);
+    assert.equal(totals.receiptCount, 3);
+    await api(0, 'Agent/' + agent.id + '/credits', other.token, undefined, 401);
+    await api(1, 'Agent/' + other.id + '/users/' + player.userId + '/transfer', other.token,
+        { requestId: randomUUID(), amount: -10, reason: 'Out of scope' }, 401);
+
+    const browser = await chromium.launch();
+    try {
+        async function hub(node, token) {
+            const page = await browser.newPage();
+            await page.goto(roots[node].href);
+            await page.evaluate(async accessToken => {
+                window.fixtureEvents = [];
+                window.fixtureHub = new signalR.HubConnectionBuilder()
+                    .withUrl('/CarrePokerGameHub', { accessTokenFactory: () => accessToken }).build();
+                window.fixtureHub.on('MachineStateUpdated', snapshot => window.fixtureEvents.push(snapshot));
+                await window.fixtureHub.start();
+            }, token);
+            return page;
+        }
+
+        const seated = await hub(0, playerToken);
+        await seated.evaluate(id => window.fixtureHub.invoke('JoinMachine', id), machine);
+        const contender = await hub(1, await login(0, competitor.username, password));
+        await assert.rejects(() => contender.evaluate(id => window.fixtureHub.invoke('JoinMachine', id), machine));
+
+        const snapshotPath = 'Game/machine/' + machine + '/cabinet-snapshot';
+        const commandPath = 'Game/cabinet/command';
+        const initial = await api(0, snapshotPath, playerToken);
+        function command(type, snapshot, payload) {
+            const id = randomUUID();
+            return {
+                message_type: 'cabinet_command', schema_version: 'cabinet.v1',
+                command_id: id, command_type: type, session_id: snapshot.session.session_id, machine_id: machine,
+                expected_state_version: snapshot.state_version, idempotency_key: id,
+                client_sequence_number: snapshot.sequence_number + 1, sent_at_utc: new Date().toISOString(), payload
+            };
+        }
+
+        const deposit = command('cash_in', initial, { amount: 2500 });
+        const replies = await Promise.all([api(0, commandPath, playerToken, deposit), api(1, commandPath, playerToken, deposit)]);
+        assert.deepEqual(replies.map(reply => reply.status).sort(), ['accepted', 'duplicate']);
+        const deposited = replies[0];
+        assert.equal(Number(deposited.snapshot.credits.wallet_balance), 0);
+        assert.equal(Number(deposited.snapshot.credits.machine_credits), 2500);
+
+        const reserved = await api(1, commandPath, playerToken, command('reserve_stake', deposited.snapshot, { bet_amount: 2500 }));
+        await seated.waitForFunction(version => window.fixtureEvents.some(snapshot => snapshot.state_version === version
+            && 'wallet_balance' in snapshot.credits), reserved.state_version, { timeout: 15000 });
+        await contender.evaluate(id => window.fixtureHub.invoke('JoinMachineAsSpectator', id), machine);
+        const deal = command('deal', reserved.snapshot, {
+            bet_amount: 2500, reservation_id: reserved.snapshot.credits.reservation_id
+        });
+        let dealt;
+        if (processes) {
+            const committed = await processes.loseCommittedReply(playerToken, deal, () => seated.waitForFunction(
+                () => window.fixtureHub.state === 'Disconnected', undefined, { timeout: 15000 }));
+            dealt = await api(1, commandPath, playerToken, deal);
+            assert.equal(dealt.status, 'duplicate');
+            assert.equal(dealt.snapshot.hand.round_id, committed.snapshot.hand.round_id);
+            await processes.restartFirst();
+        } else {
+            dealt = await api(1, commandPath, playerToken, deal);
+        }
+        assert.equal(dealt.snapshot.game_state, 'hold');
+        const restored = await api(0, snapshotPath, playerToken);
+        assert.equal(restored.hand.round_id, dealt.snapshot.hand.round_id);
+        assert.equal(Number(restored.credits.machine_credits), 0);
+        assert.equal((await api(0, commandPath, playerToken, deal)).status, 'duplicate');
+        await contender.waitForFunction(version => window.fixtureEvents.some(snapshot => snapshot.state_version === version
+            && !('wallet_balance' in snapshot.credits)
+            && !('authenticated_user_id' in snapshot.session)), dealt.state_version, { timeout: 15000 });
+
+        const rejoined = await hub(1, playerToken);
+        await rejoined.evaluate(id => window.fixtureHub.invoke('JoinMachine', id), machine);
+        if (!processes) await seated.evaluate(id => window.fixtureHub.invoke('LeaveMachine', id), machine);
+        assert.equal((await api(1, snapshotPath, playerToken)).hand.round_id, restored.hand.round_id);
+        await rejoined.evaluate(id => window.fixtureHub.invoke('LeaveMachine', id), machine);
+        assert.equal((await api(0, snapshotPath, playerToken)).game_state, 'idle');
+
+        const audit = await api(1, 'Admin/audit?action=credit.transfer&take=1', admin);
+        assert.equal(audit.length, 1);
+        assert.equal(audit[0].action, 'credit.transfer');
+        const older = await api(0, 'Admin/audit?action=credit.transfer&beforeSequence=' + audit[0].sequenceNumber, admin);
+        assert(older.every(row => row.sequenceNumber < audit[0].sequenceNumber));
+        const denials = await api(1, 'Admin/audit?outcome=denied&action=operator.request', admin);
+        assert(denials.length >= 2);
+        const csv = await fetch(new URL('/api/Admin/audit.csv?action=credit.transfer', roots[0]), {
+            headers: { Authorization: 'Bearer ' + admin }
+        });
+        assert.equal(csv.status, 200);
+        assert.match(await csv.text(), /credit.transfer/);
+        console.log('Two API nodes passed pool accounting, scope, deposit deduplication, seat reconnect, notification and forced settlement.');
+        if (processes) console.log('Killed API A after DEAL committed and before the client received the reply. API B replayed the receipt and restarted API A recovered the same hand.');
+    } finally {
+        await browser.close();
+    }
 }

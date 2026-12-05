@@ -2,6 +2,7 @@ namespace Lucky5.Realtime.Services;
 
 using Lucky5.Domain.Entities;
 using Lucky5.Application.Contracts;
+using Lucky5.Application.Interfaces;
 using Lucky5.Infrastructure.Services;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -41,6 +42,11 @@ public sealed class SessionCleanupService : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        using (var scope = _scopeFactory.CreateScope())
+        {
+            if (scope.ServiceProvider.GetRequiredService<IDataStore>().UsesDurableSeats) return;
+        }
+
         // Wait a bit before first cleanup to let the server fully start
         await Task.Delay(TimeSpan.FromSeconds(30), stoppingToken);
 

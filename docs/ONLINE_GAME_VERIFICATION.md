@@ -34,6 +34,9 @@ node tests/integration/lucky5-cluster.mjs
 
 The check verifies duplicate deposits on both nodes, a claimed seat blocking a second player, reconnect with the original player on a different node, versioned notifications, spectator privacy, settlement on leave, and 10,000 → 3,000 funded → 500 collected. The final pool and wallet are 7,500 and 2,500. It also checks that a second agent cannot read the first pool or collect from its player.
 
+To exercise process failure, set `LUCKY5_RELEASE_DIRECTORY` to a published API build and set a fixture `JWT__SIGNING_KEY`. Use two unused loopback HTTP ports. With these settings the runner starts and stops both processes itself. A local proxy waits for node A to commit DEAL, kills it, and drops the client connection. The client retries the same envelope on node B and receives the persisted receipt. After node A restarts, both nodes recover the same hand and balance. This mode also verifies PostgreSQL readiness with an unreachable legacy snapshot cache.
+
+
 ### Migration and diagnostics
 
 Use a disposable database for each rehearsal. Stop writes to the source during capture. Keep snapshot files in private storage because they contain user records and game state.
@@ -65,6 +68,6 @@ The sample exercised two closes under the tiered limits and none under 40M. Prog
 
 - Measure longer samples with dedicated close and jackpot fixtures, compare the operator results, and select the production rules. The current round pins the variant, rule version and close threshold.
 - Sign off on physical Android Chrome or an accelerated emulator. The reported mobile run used a Pixel 7 touch profile in Chromium.
-- Rehearse import and rollback with authorized deployment data, demonstrate process termination after commit before the reply, and run a single-cabinet canary.
+- Rehearse import and rollback with authorized deployment data and run a single-cabinet canary.
 - Extend the period reconciliation from the operator pool to a unified journal covering wallet, machine, reservations, progressive pools and game settlement. Add remaining operator receipt search and account history views.
 - Keep Wild Witch behind its own validation and rollout gate.

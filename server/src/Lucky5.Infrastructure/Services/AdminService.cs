@@ -11,8 +11,8 @@ using Lucky5.Infrastructure.Persistence;
 using PersistenceCoordinator = Lucky5.Infrastructure.Persistence.IPersistentStateCoordinator;
 using PersistenceStore = Lucky5.Infrastructure.Persistence.IPersistentStateStore;
 
-public sealed class AdminService(InMemoryDataStore store, PersistenceStore persistentStateStore, PersistenceCoordinator persistentStateCoordinator,
-    IDataStore? persistence = null, IGameService? game = null) : IAdminService
+public sealed class AdminService(InMemoryDataStore store, PersistenceStore? persistentStateStore = null,
+    PersistenceCoordinator? persistentStateCoordinator = null, IDataStore? persistence = null, IGameService? game = null) : IAdminService
 {
     private readonly IDataStore accounts = persistence ?? new InMemoryDataStoreAdapter(store);
     private IGameService Gameplay => game ?? new GameService(accounts, new DefaultEntropyGenerator());
@@ -496,6 +496,7 @@ public sealed class AdminService(InMemoryDataStore store, PersistenceStore persi
 
     private void PersistStateSafe(CancellationToken cancellationToken)
     {
+        if (persistentStateCoordinator is null || persistentStateStore is null) return;
         try
         {
             var snapshot = persistentStateCoordinator.CaptureAsync(cancellationToken).GetAwaiter().GetResult();

@@ -87,7 +87,7 @@ jobs:
       - run: node verify-cabinet-e2e.js
         env:
           LUCKY5_BROWSER_FIXTURE: '1'
-      - name: Verify two API processes
+      - name: Verify published API processes through a crash
         shell: bash
         env:
           LUCKY5_FIXTURE_ADMIN_PASSWORD: lucky5_admin_ci_fixture
@@ -103,12 +103,7 @@ jobs:
           docker exec "$POSTGRES_CONTAINER" createdb -U postgres lucky5_cluster
           export LUCKY5_DATABASE_CONNECTION="${LUCKY5_TEST_POSTGRES/Database=lucky5/Database=lucky5_cluster}"
           dotnet run --project server/tools/Lucky5.Database -- create-admin admin
-          PORT=5072 dotnet run --project server/src/Lucky5.Api --no-build --no-launch-profile > /tmp/lucky5-node-a.log 2>&1 &
-          node_a=$!
-          PORT=5073 dotnet run --project server/src/Lucky5.Api --no-build --no-launch-profile > /tmp/lucky5-node-b.log 2>&1 &
-          node_b=$!
-          trap 'kill "$node_a" "$node_b" 2>/dev/null || true' EXIT
-          for url in "$LUCKY5_NODE_A" "$LUCKY5_NODE_B"; do
-            curl --fail --silent --show-error --retry 20 --retry-connrefused --retry-delay 1 "$url/health/ready"
-          done
+          export LUCKY5_RELEASE_DIRECTORY="$RUNNER_TEMP/lucky5-release"
+          export JWT__SIGNING_KEY="$(node -p "require('node:crypto').randomBytes(48).toString('hex')")"
+          dotnet publish server/src/Lucky5.Api -c Release -o "$LUCKY5_RELEASE_DIRECTORY"
           node tests/integration/lucky5-cluster.mjs
