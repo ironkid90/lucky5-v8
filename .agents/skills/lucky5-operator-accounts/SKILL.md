@@ -1,0 +1,15 @@
+---
+name: lucky5-operator-accounts
+description: Change admin or agent accounts, credit transfers, player assignments, authorization, statements or audit.
+---
+
+# Operator Accounts
+
+Follow [agent routes](../../../server/src/Lucky5.Api/Controllers/AgentController.cs), [agent storage](../../../server/src/Lucky5.Infrastructure/Services/AgentService.cs), [admin mutations](../../../server/src/Lucky5.Infrastructure/Services/AdminService.cs) and [audit writing](../../../server/src/Lucky5.Infrastructure/Services/AdminAuditService.cs). Inventory other writers in AuthService, rewards, game settlement and force-end-session. Trace actor lookup and account ownership separately.
+
+1. Resolve the agent from the authenticated user and check the player assignment on each read, export and write. Reassignment changes future authority and retains transaction history. Use two agents in the test fixture.
+2. For admin funding of 10,000 followed by an agent transfer of 3,000 and collection of 500, expect 7,500 in the pool and 2,500 in the player's available wallet. A machine reservation or pending win is outside that available wallet.
+3. Record paired postings, receipt, actor, reason, resulting balances and audit record in the same transaction. A repeated transfer returns its original receipt. Concurrent debits cannot spend the same funds. Corrections use linked compensating entries.
+4. Check both standalone admin UI calls and server-side scope. A role check followed by an unrestricted route-supplied agent ID is a scope defect. Agent creation, login identity and profile assignment must use one durable representation.
+
+Run `dotnet test server/Lucky5.sln` and `dotnet run --project server/tests/Lucky5.Tests/Lucky5.Tests.csproj`. Verify against PostgreSQL before enabling new financial writes. Handoff evidence includes the two opening and closing balances and the redacted receipt chain.

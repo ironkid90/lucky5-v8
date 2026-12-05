@@ -1,6 +1,6 @@
 # Lucky5 shared-workspace pilot
 
-The shared record is GitHub, not an individual agent chat. This pilot does not create a board, install a service, alter existing reviewer settings, or migrate Beads.
+The shared record is GitHub, not an individual agent chat. Use the [existing agent toolkit](agent-guide/README.md) for setup and technical context, and the [engineering plan](ONLINE_GAME_IMPLEMENTATION_PLAN.md) to pick scoped work. This pilot does not create a board, install a service, alter existing reviewer settings, or migrate Beads.
 
 ## One queue, three roles
 
@@ -23,7 +23,7 @@ Example convoy: define cabinet startup criteria → verify the frontend against 
 
 ## Pilot boundaries
 
-- Use the same new verification check on three PRs. It covers the .NET build, xUnit, the standalone backend runner, all existing Node frontend suites and a local Chromium smoke test in desktop and mobile profiles. It is not proof of signed-in gameplay or native Android coverage. Existing end-to-end specs are unchanged.
+- Use the same new verification check on three PRs. It reports the existing Linux/Windows agent toolkit matrix under one stable check name. The toolkit covers the .NET build, xUnit, the standalone backend runner and Node frontend tests; the pilot adds a local Chromium startup smoke test in desktop and mobile profiles on Linux. It is not proof of signed-in gameplay or native Android coverage. Existing end-to-end specs are unchanged.
 - Compare actionable findings versus duplicates, time to first usable review, and whether a new owner can resume from a handoff without chat history. After three runs, decide whether to make the check required, remove duplicate deployment-side PR checks, and reuse the templates in one second repo.
 - If a private cross-repo GitHub Project is later created, use it as a view over issues, not a second queue. Public issues and PRs remain public regardless of board visibility. Post only public-safe summaries: no credentials, private transcripts, provider links, workstation state, or unpublished artifacts. Do not publish local Beads/Dolt state; resolve any existing tracked runtime artifacts privately before wiring live sync.
 - Consider linking the current Gas Town or Gas City runtime only once the manual handoff works. First prove that one existing task ID, claim, blocker, and tested SHA can round-trip without a duplicate assignment. Keep auto-dispatch and deployment out of this pilot.

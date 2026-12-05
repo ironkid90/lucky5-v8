@@ -1,0 +1,56 @@
+name: Agent toolkit
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+permissions:
+  contents: read
+jobs:
+  clean-checkout:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - run: node tools/agents/lucky5.mjs doctor
+      - run: node tools/agents/lucky5.mjs setup
+      - run: node tools/agents/lucky5.mjs verify
+      - run: python tools/agents/test_deploy_scope.py
+      - name: Verify cabinet startup on desktop and mobile
+        if: runner.os == 'Linux'
+        env:
+          ASPNETCORE_ENVIRONMENT: Development
+          DOTNET_ENVIRONMENT: Development
+        run: |
+          dotnet run --project server/src/Lucky5.Api/Lucky5.Api.csproj --no-build --no-launch-profile -- --urls http://127.0.0.1:5051 > /tmp/lucky5-api.log 2>&1 &
+          api_pid=$!
+          trap 'kill "$api_pid" 2>/dev/null || true' EXIT
+          if ! curl --fail --silent --show-error --retry 30 --retry-connrefused --retry-delay 1 --max-time 2 http://127.0.0.1:5051/health/live; then
+            tail -n 100 /tmp/lucky5-api.log
+            exit 1
+          fi
+          node tests/e2e/cabinet-startup.mjs
+
+  verification:
+    name: Lucky5 verification
+    needs: clean-checkout
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require a successful toolkit matrix
+        env:
+          TOOLKIT_RESULT: ${{ needs.clean-checkout.result }}
+        run: test "$TOOLKIT_RESULT" = success
