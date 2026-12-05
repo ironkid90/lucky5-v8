@@ -36,6 +36,10 @@ if (!builder.Environment.IsDevelopment())
     builder.Configuration.AddJsonFile("appsettings.Production.json", optional: true, reloadOnChange: true);
 }
 
+// Secret environment variables take precedence over the optional production file.
+builder.Configuration.AddEnvironmentVariables();
+HostedQaConfiguration.Validate(builder.Configuration);
+
 builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSignalR();
