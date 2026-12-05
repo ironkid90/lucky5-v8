@@ -363,8 +363,8 @@ public static class CabinetCommandIntegrityTests
         
         // Take a bet to 'arm' the machine for FH rank adjustment
         await service.SubmitCabinetCommandAsync(userId, BuildCommand(
-            Guid.NewGuid(), "bet", machineId, session.SessionId, 0, "arm-bet", 
-            new Dictionary<string, object?> { ["amount"] = 5000 }), CancellationToken.None);
+            Guid.NewGuid(), "reserve_stake", machineId, session.SessionId, 0, "arm-bet-fh",
+            new Dictionary<string, object?> { ["bet_amount"] = store.Machines[machineId].MinBet }), CancellationToken.None);
 
         var snapshot = await service.GetCabinetSnapshotAsync(userId, machineId, CancellationToken.None);
         var command = BuildCommand(

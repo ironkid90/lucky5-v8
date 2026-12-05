@@ -9,6 +9,7 @@ public sealed class User
     public string Email { get; set; } = string.Empty;
     public string FullName { get; set; } = string.Empty;
     public DateTime? DateOfBirth { get; set; }
+    public bool IsActive { get; set; } = true;
     public bool IsOtpVerified { get; set; }
     public string? PendingOtp { get; set; }
     public DateTime? PendingOtpExpiresUtc { get; set; }

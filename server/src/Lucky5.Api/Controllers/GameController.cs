@@ -10,7 +10,8 @@ namespace Lucky5.Api.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
-public class GameController(IGameService gameService, IMachineStateNotifier machineStateNotifier) : ControllerBase
+public class GameController(IGameService gameService, IMachineStateNotifier machineStateNotifier,
+    Lucky5.Application.Interfaces.IDataStore? store = null) : ControllerBase
 {
     private Guid UserId => HttpContext.RequireUserId();
 
@@ -93,6 +94,8 @@ public class GameController(IGameService gameService, IMachineStateNotifier mach
     public async Task<ActionResult<ApiResponse<CabinetCommandResultDto>>> SubmitCabinetCommand([FromBody] CabinetCommandDto command, CancellationToken cancellationToken)
     {
         var result = await gameService.SubmitCabinetCommandAsync(UserId, command, cancellationToken);
+        if (result is { Accepted: true, Status: "accepted", Event: not null } && store?.UsesDurableSeats != true)
+            _ = machineStateNotifier.MachineStateChangedAsync(command.MachineId, UserId);
         var message = result.Accepted
             ? "OK"
             : (result.Error?.Message ?? result.Status);

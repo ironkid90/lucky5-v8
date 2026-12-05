@@ -32,6 +32,26 @@ public class Lucky5DbContext : DbContext
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
+        modelBuilder.Ignore<PokerCard>();
+        modelBuilder.Entity<TokenRevocationEntry>().HasKey(entry => entry.TokenHash);
+
+        modelBuilder.Entity<AdminAuditRecord>(entity =>
+        {
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.SequenceNumber).UseIdentityAlwaysColumn();
+            entity.HasIndex(row => row.SequenceNumber).IsUnique();
+            entity.Property(row => row.Metadata)
+                .HasConversion(
+                    value => JsonSerializer.Serialize(value, (JsonSerializerOptions?)null),
+                    json => JsonSerializer.Deserialize<Dictionary<string, string>>(json, (JsonSerializerOptions?)null)!)
+                .HasColumnType("jsonb");
+        });
+        modelBuilder.Entity<MachineSeatLease>(entity =>
+        {
+            entity.HasKey(seat => seat.MachineId);
+            entity.Property(seat => seat.MachineId).ValueGeneratedNever();
+            entity.HasIndex(seat => seat.ExpiresUtc);
+        });
 
         // Machine Configuration
         modelBuilder.Entity<Machine>(entity =>
@@ -51,6 +71,7 @@ public class Lucky5DbContext : DbContext
             entity.HasIndex(e => e.Username).IsUnique();
             entity.Property(e => e.PasswordHash).HasMaxLength(255).IsRequired();
             entity.Property(e => e.Role).HasMaxLength(50).IsRequired();
+            entity.Property(e => e.IsActive).HasDefaultValue(true);
         });
 
         // MemberProfile Configuration
@@ -70,9 +91,13 @@ public class Lucky5DbContext : DbContext
         modelBuilder.Entity<MachineSessionState>(entity =>
         {
             entity.HasKey(e => e.SessionId);
-            entity.HasIndex(e => new { e.MachineId, e.UserId });
+            entity.HasIndex(e => new { e.MachineId, e.UserId }).IsUnique();
             entity.Property(e => e.MachineCredits).HasPrecision(18, 2);
             entity.Property(e => e.TotalCashIn).HasPrecision(18, 2);
+
+            entity.Property(e => e.ReservedStake).HasPrecision(18, 2);
+            ConfigureDictionary(entity.Property(e => e.ReservationRequests));
+            ConfigureDictionary(entity.Property(e => e.ReservationDealResults));
 
             // Concurrency token for optimistic concurrency (protecting concurrent credit updates)
             entity.Property(e => e.LastUpdatedUtc).IsConcurrencyToken();
@@ -171,7 +196,8 @@ public class Lucky5DbContext : DbContext
         modelBuilder.Entity<CabinetCommandRecord>(entity =>
         {
             entity.HasKey(e => e.Id);
-            entity.HasIndex(e => new { e.UserId, e.CommandId, e.IdempotencyKey }).IsUnique();
+            entity.HasIndex(e => new { e.UserId, e.CommandId }).IsUnique();
+            entity.HasIndex(e => new { e.UserId, e.IdempotencyKey }).IsUnique();
             entity.Property(e => e.IdempotencyKey).HasMaxLength(128).IsRequired();
             entity.Property(e => e.RequestHash).HasMaxLength(128).IsRequired();
             entity.Property(e => e.CommandType).HasMaxLength(50).IsRequired();
@@ -188,9 +214,18 @@ public class Lucky5DbContext : DbContext
         modelBuilder.Entity<CabinetEventRecord>(entity =>
         {
             entity.HasKey(e => e.EventId);
-            entity.HasIndex(e => new { e.UserId, e.MachineId, e.SequenceNumber });
+            entity.HasIndex(e => e.CreatedUtc).HasFilter("\"PublishedUtc\" IS NULL");
+            entity.HasIndex(e => new { e.UserId, e.MachineId, e.SequenceNumber }).IsUnique();
             entity.Property(e => e.EventType).HasMaxLength(50).IsRequired();
             entity.Property(e => e.PayloadJson).HasColumnType("jsonb");
+        });
+
+        modelBuilder.Entity<OperatorCreditReceipt>(entity =>
+        {
+            entity.HasKey(receipt => new { receipt.ActorId, receipt.RequestId });
+            entity.HasIndex(receipt => new { receipt.AgentId, receipt.CreatedUtc });
+            entity.HasIndex(receipt => new { receipt.ReversesActorId, receipt.ReversesRequestId }).IsUnique();
+            entity.Property(receipt => receipt.Reason).HasMaxLength(160);
         });
 
         // Agent Configuration
@@ -201,6 +236,7 @@ public class Lucky5DbContext : DbContext
             entity.Property(e => e.Name).HasMaxLength(100).IsRequired();
             entity.Property(e => e.Code).HasMaxLength(50).IsRequired();
             entity.HasIndex(e => e.Code).IsUnique();
+            entity.HasIndex(e => e.UserId).IsUnique().HasFilter("\"UserId\" <> '00000000-0000-0000-0000-000000000000'");
             entity.Property(e => e.CreditPool).HasPrecision(18, 2);
         });
 
@@ -252,5 +288,19 @@ public class Lucky5DbContext : DbContext
             new ContactType { Id = 3, Name = "General" }
         );
     }
+    private static void ConfigureDictionary<T>(
+        Microsoft.EntityFrameworkCore.Metadata.Builders.PropertyBuilder<Dictionary<Guid, T>> property)
+    {
+        property.HasConversion(
+                value => JsonSerializer.Serialize(value, (JsonSerializerOptions?)null),
+                json => JsonSerializer.Deserialize<Dictionary<Guid, T>>(json, (JsonSerializerOptions?)null)!)
+            .HasColumnType("jsonb")
+            .Metadata.SetValueComparer(new ValueComparer<Dictionary<Guid, T>>(
+                (left, right) => JsonSerializer.Serialize(left, (JsonSerializerOptions?)null)
+                    == JsonSerializer.Serialize(right, (JsonSerializerOptions?)null),
+                data => JsonSerializer.Serialize(data, (JsonSerializerOptions?)null).GetHashCode(),
+                data => new Dictionary<Guid, T>(data)));
+    }
+
 }
 

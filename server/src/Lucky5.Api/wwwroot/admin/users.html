@@ -257,6 +257,10 @@
                     <label class="admin-label" for="recharge-amount">Recharge Amount</label>
                     <input class="admin-input" id="recharge-amount" name="rechargeAmount" type="number" step="0.01" min="0.01" required />
                 </div>
+                <div class="admin-form-group">
+                    <label class="admin-label" for="recharge-reason">Reason</label>
+                    <input class="admin-input" id="recharge-reason" type="text" required minlength="3" maxlength="100" />
+                </div>
                 <div class="admin-form-actions">
                     <button class="admin-btn" type="button" data-close="admin-recharge-overlay">Cancel</button>
                     <button class="admin-btn admin-btn-primary" type="submit">Recharge</button>
@@ -601,7 +605,7 @@
                             '</div>' +
                             '<div class="admin-form-row" style="margin-bottom:14px;">' +
                             '<div class="admin-form-group"><label class="admin-label">Role</label><div style="font-size:14px;"><span class="admin-badge ' + roleBadgeClass(user.role) + '">' + escapeHtml(user.role) + '</span></div></div>' +
-                            '<div class="admin-form-group"><label class="admin-label">Wallet Balance</label><div style="font-size:14px;font-weight:600;">' + formatCurrency(detail.credit) + '</div></div>' +
+                            '<div class="admin-form-group"><label class="admin-label">Wallet Balance</label><div style="font-size:14px;font-weight:600;">' + formatCurrency(user.walletBalance) + '</div></div>' +
                             '<div class="admin-form-group"><label class="admin-label">Generated ID</label><div style="font-size:12px;word-break:break-all;">' + escapeHtml(detail.generatedId) + '</div></div>' +
                             '</div>' +
                             '<div class="admin-form-row" style="margin-bottom:14px;">' +
@@ -615,6 +619,7 @@
                             '<div class="admin-form-group"><label class="admin-label">Minimum Out</label><div style="font-size:14px;">' + formatCurrency(detail.minimumOut) + '</div></div>' +
                             '</div>' +
                             '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:16px;">' +
+                            '<button class="admin-btn admin-btn-sm" data-action="status" data-active="' + user.isActive + '" data-user-id="' + user.userId + '" type="button">' + (user.isActive ? 'Suspend' : 'Reactivate') + '</button>' +
                             '<button class="admin-btn admin-btn-sm" data-action="change-role" data-user-id="' + user.userId + '" data-role="' + escapeHtml(user.role) + '" type="button">Change Role</button>' +
                             '<button class="admin-btn admin-btn-sm" data-action="credit" data-user-id="' + user.userId + '" type="button">Credit / Debit</button>' +
                             '<button class="admin-btn admin-btn-sm" data-action="recharge" data-user-id="' + user.userId + '" type="button">Recharge Bonus</button>' +
@@ -632,6 +637,12 @@
                                     document.getElementById('change-role-user-id').value = uid;
                                     document.getElementById('change-role-select').value = btn.getAttribute('data-role') || 'player';
                                     openModal('admin-change-role-overlay');
+                                } else if (action === 'status') {
+                                    var reason = window.prompt('Reason for changing account status');
+                                    if (!reason?.trim()) return;
+                                    window.AdminApi.setAccountStatus(uid, btn.getAttribute('data-active') !== 'true', reason.trim())
+                                        .then(refreshAfterMutation)
+                                        .catch(error => toast(error.message, 'error'));
                                 } else if (action === 'credit') {
                                     document.getElementById('credit-user-id').value = uid;
                                     document.getElementById('credit-amount').value = '';
@@ -640,6 +651,7 @@
                                 } else if (action === 'recharge') {
                                     document.getElementById('recharge-user-id').value = uid;
                                     document.getElementById('recharge-amount').value = '';
+                                    document.getElementById('recharge-reason').value = '';
                                     openModal('admin-recharge-overlay');
                                 } else if (action === 'force-end') {
                                     document.getElementById('force-end-user-id').value = uid;
@@ -724,6 +736,26 @@
                     });
             });
 
+            async function postWalletChange(operation, payload, submit) {
+                var key = 'lucky5_admin_wallet_change';
+                var fingerprint = JSON.stringify({ operation, payload, actor: window.AdminSession.get()?.profile?.userId });
+                var pending = JSON.parse(sessionStorage.getItem(key) || 'null');
+                if (pending && pending.fingerprint !== fingerprint)
+                    throw new Error('Retry the previous wallet change with the same details before posting a new one');
+                if (!pending) {
+                    pending = { fingerprint, requestId: crypto.randomUUID() };
+                    sessionStorage.setItem(key, JSON.stringify(pending));
+                }
+                try {
+                    var result = await submit({ ...payload, requestId: pending.requestId });
+                    sessionStorage.removeItem(key);
+                    return result;
+                } catch (error) {
+                    if (error.status >= 400 && error.status < 500 && error.status !== 429) sessionStorage.removeItem(key);
+                    throw error;
+                }
+            }
+
             document.getElementById('admin-credit-form').addEventListener('submit', function (e) {
                 e.preventDefault();
                 var targetUserId = document.getElementById('credit-user-id').value;
@@ -733,7 +765,7 @@
                     toast('Please enter a valid amount', 'error');
                     return;
                 }
-                window.AdminApi.creditUser({ targetUserId: targetUserId, amount: amount, reason: reason })
+                postWalletChange('adjust', { targetUserId, amount, reason }, payload => window.AdminApi.creditUser(payload))
                     .then(function () {
                         toast('Wallet updated successfully', 'success');
                         closeModal('admin-credit-overlay');
@@ -773,7 +805,8 @@
                     toast('Please enter a valid recharge amount', 'error');
                     return;
                 }
-                window.AdminApi.rechargeBonus(userId, rechargeAmount)
+                var reason = document.getElementById('recharge-reason').value;
+                postWalletChange('recharge', { userId, rechargeAmount, reason }, payload => window.AdminApi.rechargeBonus(payload))
                     .then(function () {
                         toast('Recharge bonus applied successfully', 'success');
                         closeModal('admin-recharge-overlay');

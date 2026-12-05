@@ -12,7 +12,8 @@ public sealed record AdminUserDto(
     string Email,
     string FullName,
     int? AgentId,
-    string? AgentName);
+    string? AgentName,
+    bool IsActive = true);
 
 public sealed record AgentSummaryDto(
     int Id,

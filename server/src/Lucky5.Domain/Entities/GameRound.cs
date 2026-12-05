@@ -7,6 +7,9 @@ public sealed class GameRound
     public Guid RoundId { get; init; } = Guid.NewGuid();
     public Guid UserId { get; init; }
     public int MachineId { get; init; }
+    public string? RulesVersion { get; init; }
+    public decimal? CloseThresholdAtDeal { get; init; }
+    public int? VariantAtDeal { get; init; }
     public decimal BetAmount { get; set; }
     public List<PokerCard> InitialCards { get; set; } = new();
     public List<PokerCard> FinalCards { get; set; } = new();
@@ -16,6 +19,12 @@ public sealed class GameRound
     public decimal JackpotWinAmount { get; set; }
     public decimal SettledAmount { get; set; }
     public bool IsPayoutSettled { get; set; }
+
+    [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+    public decimal OutstandingAward => IsPayoutSettled
+        ? 0m
+        : DoubleUpSession?.CurrentAmount ?? Math.Max(WinAmount - SettledAmount, 0m);
+
     public bool IsCompleted { get; set; }
     public bool EnteredDoubleUp { get; set; }
     public bool TakeHalfUsed { get; set; }

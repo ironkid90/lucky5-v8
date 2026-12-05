@@ -24,6 +24,13 @@ public class InMemoryDataStoreAdapter : IDataStore
         _store = store ?? throw new ArgumentNullException(nameof(store));
     }
 
+    public Task<IReadOnlyList<User>> ListUsersAsync()
+        => Task.FromResult<IReadOnlyList<User>>(_store.Users.Values.ToArray());
+
+    public Task<IReadOnlyList<GameRound>> ListRoundsAsync(Guid? userId = null)
+        => Task.FromResult<IReadOnlyList<GameRound>>(_store.ActiveRounds.Values
+            .Where(round => !userId.HasValue || round.UserId == userId).ToArray());
+
     public Task<User?> GetUserByUsernameAsync(string username)
     {
         var user = _store.Users.Values.FirstOrDefault(u => 
@@ -78,6 +85,40 @@ public class InMemoryDataStoreAdapter : IDataStore
         return Task.FromResult<IReadOnlyList<WalletLedgerEntry>>(entries);
     }
 
+    public Task<IReadOnlyList<OperatorCreditReceipt>> ListOperatorCreditsAsync(int agentId, int limit)
+        => Task.FromResult<IReadOnlyList<OperatorCreditReceipt>>(_store.OperatorCredits.Values
+            .Where(receipt => receipt.AgentId == agentId).OrderByDescending(receipt => receipt.CreatedUtc).Take(limit).ToArray());
+
+    public Task<OperatorPoolReconciliation> ReconcileOperatorPoolAsync(int agentId, DateTime from, DateTime until)
+    {
+        var receipts = _store.OperatorCredits.Values.Where(row => row.AgentId == agentId)
+            .OrderBy(row => row.CreatedUtc).ToArray();
+        var first = receipts.FirstOrDefault();
+        var initial = first is null ? _store.Agents[agentId].CreditPool : first.PoolBalance - first.PoolDelta;
+        var opening = receipts.LastOrDefault(row => row.CreatedUtc < from)?.PoolBalance ?? initial;
+        var closing = receipts.LastOrDefault(row => row.CreatedUtc < until)?.PoolBalance ?? opening;
+        var period = receipts.Where(row => row.CreatedUtc >= from && row.CreatedUtc < until).ToArray();
+        return Task.FromResult(new OperatorPoolReconciliation(opening,
+            period.Where(row => row.PoolDelta > 0m).Sum(row => row.PoolDelta),
+            -period.Where(row => row.PoolDelta < 0m).Sum(row => row.PoolDelta), closing, period.Length));
+    }
+
+    public Task<OperatorCreditReceipt?> FindOperatorCreditAsync(Guid actorId, Guid requestId)
+        => Task.FromResult(_store.OperatorCredits.GetValueOrDefault((actorId, requestId)));
+
+    public Task<bool> IsOperatorCreditReversedAsync(Guid actorId, Guid requestId)
+        => Task.FromResult(_store.OperatorCredits.Values.Any(row => row.ReversesActorId == actorId && row.ReversesRequestId == requestId));
+
+    public Task AddOperatorCreditAsync(OperatorCreditReceipt receipt)
+    {
+        if (!_store.OperatorCredits.TryAdd((receipt.ActorId, receipt.RequestId), receipt))
+            throw new InvalidOperationException("Credit receipt already exists");
+        return Task.CompletedTask;
+    }
+
+    public Task<IReadOnlyList<MemberProfile>> GetProfilesByAgentAsync(int agentId)
+        => Task.FromResult<IReadOnlyList<MemberProfile>>(_store.MemberProfiles.Values.Where(row => row.AgentId == agentId).ToArray());
+
     public Task<List<Agent>> GetAgentsAsync()
     {
         return Task.FromResult(_store.Agents.Values.OrderBy(a => a.Id).ToList());
@@ -104,7 +145,13 @@ public class InMemoryDataStoreAdapter : IDataStore
 
     public Task CreateAgentAsync(Agent agent)
     {
-        _store.Agents[agent.Id] = agent;
+        lock (_store.Agents)
+        {
+            if (agent.Id == 0)
+                agent.Id = _store.Agents.Keys.DefaultIfEmpty().Max() + 1;
+            if (!_store.Agents.TryAdd(agent.Id, agent))
+                throw new InvalidOperationException("Agent already exists");
+        }
         return Task.CompletedTask;
     }
 

@@ -32,6 +32,10 @@ function runtime() {
             return { status: 'Win', currentAmount: 200, switchesRemaining: 1,
                 dealerCard: { code: '9H' }, challengerCard: { code: '9H' }, cardTrail: [] };
         },
+        playCabinetAction(kind, body) {
+            return c.apiCall('POST', kind === 'double_up_switch' ? '/switch' : '/guess',
+                { roundId: body.round_id, guess: body.guess });
+        },
         syncDoubleUpPanelState(result) { c.duSwitchesRemaining = result.switchesRemaining; },
         syncDoubleUpTrailFromServer: trail => trail,
         formatNum: String,

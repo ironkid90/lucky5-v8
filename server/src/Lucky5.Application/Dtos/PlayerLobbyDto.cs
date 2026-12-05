@@ -22,4 +22,5 @@ public sealed record PlayerLobbyMachineDto(
     bool IsOccupied = false,
     DateTime? ReservedUntilUtc = null,
     int IdleSecondsRemaining = 0,
-    int ActiveSpectatorCount = 0);
+    int ActiveSpectatorCount = 0,
+    decimal CloseThreshold = 0m);

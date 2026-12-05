@@ -31,6 +31,8 @@ public static class ServiceCollectionExtensions
             services.AddDbContext<Lucky5.Infrastructure.Data.Lucky5DbContext>(options =>
                 options.UseNpgsql(databaseConnectionString));
             services.AddScoped<IDataStore, Lucky5.Infrastructure.Data.Repositories.EfCoreDataStore>();
+            services.AddHealthChecks().AddCheck<PostgresReadiness>("postgres");
+
             // Also keep InMemoryDataStore for anything that tightly couples to it internally, but prefer IDataStore
             services.AddSingleton<InMemoryDataStore>();
         }
@@ -41,7 +43,7 @@ public static class ServiceCollectionExtensions
         }
         
         // Register token revocation store
-        services.AddSingleton<ITokenRevocationStore, PersistentTokenRevocationStore>();
+        services.AddScoped<ITokenRevocationStore, PersistentTokenRevocationStore>();
         
         // Register new persistence services from migration pack
         services.AddOptions<PersistentStateCheckpointOptions>()
@@ -121,20 +123,23 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IMachineStateCache>(sp =>
         {
             var opts = sp.GetRequiredService<IOptions<MachineCacheTtlOptions>>().Value;
-            return new InMemoryMachineStateCache(opts);
+            return new InMemoryMachineStateCache(string.IsNullOrEmpty(databaseConnectionString)
+                ? opts
+                : new MachineCacheTtlOptions { ActiveRoundTtl = TimeSpan.Zero, MachineSessionTtl = TimeSpan.Zero });
         });
-        services.AddSingleton<ITokenService, SimpleTokenService>();
+        services.AddScoped<ITokenService, SimpleTokenService>();
         services.AddSingleton<IEntropyGenerator, DefaultEntropyGenerator>();
         services.AddScoped<IAuthService, AuthService>();
         services.AddScoped<IGameService, GameService>();
         services.AddScoped<IAdminService, AdminService>();
         services.AddScoped<IAdminContentService, AdminContentService>();
-        services.AddSingleton<IAdminAuditService, AdminAuditService>();
-        services.AddSingleton<ICabinetDeviceAuthService, CabinetDeviceAuthService>();
+        services.AddScoped<IAdminAuditService, AdminAuditService>();
+        services.AddScoped<ICabinetDeviceAuthService, CabinetDeviceAuthService>();
         services.AddScoped<IGeneralService, GeneralService>();
         services.AddScoped<IRewardService, RewardService>();
         services.AddSingleton<INotificationService, FirebaseNotificationService>();
         services.AddScoped<IAgentService, AgentService>();
+        services.AddScoped<OperatorCreditService>();
         services.AddSingleton<ISpectatorTracker, SpectatorTracker>();
 
         return services;

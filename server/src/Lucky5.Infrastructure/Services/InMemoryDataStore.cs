@@ -29,6 +29,7 @@ public sealed class InMemoryDataStore
     public readonly ConcurrentDictionary<Guid, CabinetDeviceSession> CabinetDeviceSessions = new();
     public readonly ConcurrentDictionary<string, TokenRevocationEntry> TokenRevocationEntries = new(StringComparer.OrdinalIgnoreCase);
     public readonly ConcurrentBag<WalletLedgerEntry> Ledger = new();
+    public readonly ConcurrentDictionary<(Guid Actor, Guid Request), OperatorCreditReceipt> OperatorCredits = new();
     public readonly ConcurrentQueue<AdminAuditRecord> AdminAuditRecords = new();
     public readonly ConcurrentDictionary<int, Agent> Agents = new();
     public readonly object LedgerSync = new();

@@ -1,236 +1,213 @@
 namespace Lucky5.Infrastructure.Services;
 
-using System.Text;
 using Lucky5.Application.Contracts;
 using Lucky5.Application.Dtos;
 using Lucky5.Application.Requests;
 using Lucky5.Domain.Entities;
 using Lucky5.Domain.Game.CleanRoom;
+using Lucky5.Application.Interfaces;
+using Lucky5.Infrastructure.Data.Repositories;
 using Lucky5.Infrastructure.Persistence;
 using PersistenceCoordinator = Lucky5.Infrastructure.Persistence.IPersistentStateCoordinator;
 using PersistenceStore = Lucky5.Infrastructure.Persistence.IPersistentStateStore;
 
-public sealed class AdminService(InMemoryDataStore store, PersistenceStore persistentStateStore, PersistenceCoordinator persistentStateCoordinator) : IAdminService
+public sealed class AdminService(InMemoryDataStore store, PersistenceStore persistentStateStore, PersistenceCoordinator persistentStateCoordinator,
+    IDataStore? persistence = null, IGameService? game = null) : IAdminService
 {
-    public Task<AdminDashboardDto> GetDashboardAsync(CancellationToken cancellationToken)
-    {
-        var users = store.Users.Values.ToArray();
-        var ledgers = store.MachineLedgers.Values.ToArray();
-        var sessions = store.MachineSessions.Values.ToArray();
-        var now = DateTime.UtcNow;
-        var totalCapitalIn = ledgers.Sum(ledger => ledger.CapitalIn);
-        var totalCapitalOut = ledgers.Sum(ledger => ledger.CapitalOut);
+    private readonly IDataStore accounts = persistence ?? new InMemoryDataStoreAdapter(store);
+    private IGameService Gameplay => game ?? new GameService(accounts, new DefaultEntropyGenerator());
 
-        var dashboard = new AdminDashboardDto(
-            UserCount: users.Length,
-            PlayerCount: users.Count(user => !string.Equals(user.Role, "Admin", StringComparison.OrdinalIgnoreCase)),
-            AdminCount: users.Count(user => string.Equals(user.Role, "Admin", StringComparison.OrdinalIgnoreCase)),
-            TotalWalletBalance: store.MemberProfiles.Values.Sum(profile => profile.WalletBalance),
+    public async Task<AdminDashboardDto> GetDashboardAsync(CancellationToken cancellationToken)
+    {
+        var users = await accounts.ListUsersAsync();
+        var machines = await accounts.GetMachinesAsync();
+        var sessions = await accounts.GetAllMachineSessionsAsync();
+        var rounds = await accounts.ListRoundsAsync();
+        var data = new List<MachineLedgerState>();
+        foreach (var machine in machines)
+            data.Add(await accounts.GetOrInitializeMachineLedgerAsync(machine.Id));
+        decimal totalWalletBalance = 0m;
+        foreach (var user in users)
+            totalWalletBalance += (await accounts.GetProfileAsync(user.Id))?.WalletBalance ?? 0m;
+        var now = DateTime.UtcNow;
+        var totalCapitalIn = data.Sum(ledger => ledger.CapitalIn);
+        var totalCapitalOut = data.Sum(ledger => ledger.CapitalOut);
+
+        return new AdminDashboardDto(
+            UserCount: users.Count,
+            PlayerCount: users.Count(user => user.Role.Equals("player", StringComparison.OrdinalIgnoreCase)),
+            AdminCount: users.Count(user => user.Role.Equals("admin", StringComparison.OrdinalIgnoreCase)),
+            TotalWalletBalance: totalWalletBalance,
             TotalMachineCredits: sessions.Sum(session => session.MachineCredits),
-            MachineCount: store.Machines.Count,
-            OpenMachineCount: store.Machines.Values.Count(machine => machine.IsOpen),
-            ClosedMachineCount: store.Machines.Values.Count(machine => !machine.IsOpen),
-            ActiveMachineSessions: sessions.Count(session => session.MachineCredits > 0m || session.TotalCashIn > 0m || session.IsMachineClosed),
-            RecoverableRounds: store.ActiveRounds.Values.Count(IsRoundRecoverable),
+            MachineCount: machines.Count,
+            OpenMachineCount: machines.Count(machine => machine.IsOpen),
+            ClosedMachineCount: machines.Count(machine => !machine.IsOpen),
+            ActiveMachineSessions: sessions.Count(session => session.MachineCredits > 0m || session.ReservedStake > 0m || session.IsMachineClosed),
+            RecoverableRounds: rounds.Count(IsRoundRecoverable),
             CabinetDeviceCount: store.CabinetDevices.Count,
             ActiveCabinetDeviceSessions: store.CabinetDeviceSessions.Values.Count(session => session.IsActive(now)),
             RevokedCabinetDeviceCount: store.CabinetDevices.Values.Count(device => device.IsRevoked),
             TotalCapitalIn: totalCapitalIn,
             TotalCapitalOut: totalCapitalOut,
             ObservedRtp: totalCapitalIn <= 0m ? 0m : decimal.Round(totalCapitalOut / totalCapitalIn, 4));
-
-        return Task.FromResult(dashboard);
     }
 
-    public Task<AdminUserDto> CreateUserAsync(Guid adminId, AdminCreateUserRequest req, CancellationToken cancellationToken)
-    {
-        var role = string.IsNullOrWhiteSpace(req.Role) ? "Player" : req.Role.Trim();
-        var user = new User
+    public Task<AdminUserDto> CreateUserAsync(Guid adminId, AdminCreateUserRequest req, CancellationToken ct)
+        => accounts.ExecuteAtomicallyAsync(async () =>
         {
-            Id = Guid.NewGuid(),
-            Username = req.Username.Trim(),
-            PasswordHash = BCrypt.Net.BCrypt.HashPassword(req.Password),
-            PhoneNumber = req.PhoneNumber.Trim(),
-            FullName = req.FullName?.Trim(),
-            Email = req.Email?.Trim(),
-            Role = role,
-            AgentId = req.AgentId,
-            IsOtpVerified = true,
-            CreatedUtc = DateTime.UtcNow
-        };
-        store.Profiles[user.Id] = user;
-        store.Users[user.Id] = user;
-
-        var profile = new MemberProfile
-        {
-            UserId = user.Id,
-            Username = user.Username,
-            DisplayName = user.Username,
-            Email = user.Email ?? string.Empty,
-            PhoneNumber = user.PhoneNumber,
-            FullName = user.FullName,
-            AgentId = user.AgentId,
-            WalletBalance = 0m
-        };
-        store.MemberProfiles[user.Id] = profile;
-
-        PersistStateSafe(cancellationToken);
-        return Task.FromResult(ToAdminUserDto(user));
-    }
-
-    public Task<AdminUserDto> UpdateUserAsync(Guid adminId, AdminUpdateUserRequest req, CancellationToken cancellationToken)
-    {
-        if (!store.Users.TryGetValue(req.UserId, out var user))
-            throw new KeyNotFoundException("User not found");
-
-        if (!string.IsNullOrWhiteSpace(req.Password))
-        {
-            user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(req.Password.Trim());
-        }
-        if (!string.IsNullOrWhiteSpace(req.PhoneNumber))
-        {
-            user.PhoneNumber = req.PhoneNumber.Trim();
-        }
-        if (req.FullName is not null)
-        {
-            user.FullName = req.FullName.Trim();
-        }
-        if (req.Email is not null)
-        {
-            user.Email = req.Email.Trim();
-        }
-        if (!string.IsNullOrWhiteSpace(req.Role))
-        {
-            user.Role = req.Role.Trim();
-        }
-        if (req.AgentId.HasValue)
-        {
-            user.AgentId = req.AgentId.Value;
-        }
-
-        store.Users[user.Id] = user;
-        store.Profiles[user.Id] = user;
-
-        if (store.MemberProfiles.TryGetValue(req.UserId, out var profile))
-        {
-            if (req.PhoneNumber is not null) profile.PhoneNumber = req.PhoneNumber.Trim();
-            if (req.FullName is not null) profile.FullName = req.FullName.Trim();
-            if (req.Email is not null) profile.Email = req.Email.Trim();
-            if (req.AgentId.HasValue) profile.AgentId = req.AgentId.Value;
-            store.MemberProfiles[user.Id] = profile;
-        }
-
-        PersistStateSafe(cancellationToken);
-        return Task.FromResult(ToAdminUserDto(user));
-    }
-
-    public Task<AdminUserDto> SetUserRoleAsync(Guid adminId, Guid userId, string role, CancellationToken cancellationToken)
-    {
-        if (!store.Users.TryGetValue(userId, out var user))
-            throw new KeyNotFoundException("User not found");
-
-        user.Role = role;
-        store.Users[user.Id] = user;
-        store.Profiles[user.Id] = user;
-        PersistStateSafe(cancellationToken);
-        return Task.FromResult(ToAdminUserDto(user));
-    }
-
-    public Task<AdminUserDto> BulkAssignAgentAsync(Guid adminId, BulkAssignAgentRequest req, CancellationToken cancellationToken)
-    {
-        int count = 0;
-        User? lastUser = null;
-        foreach (var userId in req.UserIds)
-        {
-            if (store.Users.TryGetValue(userId, out var user))
+            var username = req.Username.Trim();
+            if (await accounts.GetUserByUsernameAsync(username) is not null)
+                throw new InvalidOperationException("Username already exists");
+            var role = NormalizeRole(req.Role);
+            if (role == "agent") throw new InvalidOperationException("Create agent accounts from the Agents page");
+            var user = new User
             {
-                user.AgentId = req.AgentId;
-                store.Users[user.Id] = user;
-                store.Profiles[user.Id] = user;
-                if (store.MemberProfiles.TryGetValue(userId, out var profile))
-                {
-                    profile.AgentId = req.AgentId;
-                    store.MemberProfiles[userId] = profile;
-                }
-                lastUser = user;
-                count++;
+                Username = username, PasswordHash = BCrypt.Net.BCrypt.HashPassword(req.Password),
+                PhoneNumber = req.PhoneNumber.Trim(), FullName = req.FullName?.Trim() ?? username,
+                Email = req.Email?.Trim() ?? string.Empty, Role = role, AgentId = req.AgentId, IsOtpVerified = true
+            };
+            await ValidateAssignmentAsync(user, req.AgentId);
+            await accounts.CreateUserAsync(user);
+            await accounts.CreateProfileAsync(new MemberProfile
+            {
+                UserId = user.Id, Username = username, DisplayName = username, Email = user.Email,
+                PhoneNumber = user.PhoneNumber, FullName = user.FullName, AgentId = req.AgentId,
+                GeneratedID = user.GeneratedID
+            });
+            return await ProjectUserAsync(user);
+        }, ct);
+
+    public Task<AdminUserDto> UpdateUserAsync(Guid adminId, AdminUpdateUserRequest req, CancellationToken ct)
+        => accounts.ExecuteAtomicallyAsync(async () =>
+        {
+            var user = await RequireUserAsync(req.UserId);
+            var profile = await accounts.GetProfileAsync(user.Id) ?? throw new KeyNotFoundException("User profile not found");
+            if (!string.IsNullOrWhiteSpace(req.Password))
+                user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(req.Password);
+            if (req.PhoneNumber is not null) user.PhoneNumber = profile.PhoneNumber = req.PhoneNumber.Trim();
+            if (req.FullName is not null) user.FullName = profile.FullName = req.FullName.Trim();
+            if (req.Email is not null) user.Email = profile.Email = req.Email.Trim();
+            if (req.Role is not null) await ApplyRoleAsync(user, adminId, req.Role);
+            if (req.AgentId.HasValue)
+            {
+                await ValidateAssignmentAsync(user, req.AgentId);
+                user.AgentId = profile.AgentId = req.AgentId;
             }
-        }
-        PersistStateSafe(cancellationToken);
-        if (lastUser is null)
-            throw new KeyNotFoundException("No users found for bulk assignment");
-        return Task.FromResult(ToAdminUserDto(lastUser));
-    }
+            await accounts.UpdateUserAsync(user);
+            await accounts.UpdateProfileAsync(profile);
+            return await ProjectUserAsync(user);
+        }, ct);
 
-    public Task<IReadOnlyList<AgentSummaryDto>> GetAgentsSummaryAsync(CancellationToken cancellationToken)
-    {
-        var agents = store.Agents.Values
-            .Select(a =>
+    public Task<AdminUserDto> SetUserRoleAsync(Guid adminId, Guid userId, string role, CancellationToken ct)
+        => accounts.ExecuteAtomicallyAsync(async () =>
+        {
+            var user = await RequireUserAsync(userId);
+            await ApplyRoleAsync(user, adminId, role);
+            await accounts.UpdateUserAsync(user);
+            return await ProjectUserAsync(user);
+        }, ct);
+
+    public Task<AdminUserDto> BulkAssignAgentAsync(Guid adminId, BulkAssignAgentRequest req, CancellationToken ct)
+        => accounts.ExecuteAtomicallyAsync(async () =>
+        {
+            var targets = new List<(User User, MemberProfile Profile)>();
+            foreach (var id in req.UserIds.Distinct())
             {
-                var userCount = store.Users.Values.Count(u => u.AgentId == a.Id);
-                return new AgentSummaryDto(a.Id, a.Name, a.Code, a.PhoneNumber, a.IsActive, a.CreditPool, userCount);
-            })
-            .OrderBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
-            .ToList();
+                var user = await RequireUserAsync(id);
+                await ValidateAssignmentAsync(user, req.AgentId);
+                var profile = await accounts.GetProfileAsync(id) ?? throw new KeyNotFoundException("User profile not found");
+                targets.Add((user, profile));
+            }
+            if (targets.Count == 0) throw new InvalidOperationException("Select at least one player");
+            foreach (var (user, profile) in targets)
+            {
+                user.AgentId = profile.AgentId = req.AgentId;
+                await accounts.UpdateUserAsync(user);
+                await accounts.UpdateProfileAsync(profile);
+            }
+            return await ProjectUserAsync(targets[^1].User);
+        }, ct);
 
-        return Task.FromResult<IReadOnlyList<AgentSummaryDto>>(agents);
+    public async Task<IReadOnlyList<AgentSummaryDto>> GetAgentsSummaryAsync(CancellationToken ct)
+    {
+        var list = new List<AgentSummaryDto>();
+        foreach (var agent in (await accounts.GetAgentsAsync()).OrderBy(row => row.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            var count = (await accounts.GetProfilesByAgentAsync(agent.Id)).Count(row => row.UserId != agent.UserId);
+            list.Add(new AgentSummaryDto(agent.Id, agent.Name, agent.Code, agent.PhoneNumber, agent.IsActive, agent.CreditPool, count));
+        }
+        return list;
     }
 
-    public Task<IReadOnlyList<AdminUserDto>> ListUsersAsync(CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<AdminUserDto>> ListUsersAsync(CancellationToken ct)
+        => await SearchUsersAsync(string.Empty, ct);
+
+    public async Task<IReadOnlyList<AdminUserDto>> SearchUsersAsync(string query, CancellationToken ct)
     {
-        var users = store.Users.Values
-            .OrderBy(user => user.Username, StringComparer.OrdinalIgnoreCase)
-            .Select(ToAdminUserDto)
-            .ToArray();
-        return Task.FromResult<IReadOnlyList<AdminUserDto>>(users);
+        var text = query.Trim();
+        var results = new List<AdminUserDto>();
+        foreach (var user in (await accounts.ListUsersAsync()).OrderBy(user => user.Username, StringComparer.OrdinalIgnoreCase))
+        {
+            var dto = await ProjectUserAsync(user);
+            if (dto.Username.Contains(text, StringComparison.OrdinalIgnoreCase)
+                || dto.DisplayName.Contains(text, StringComparison.OrdinalIgnoreCase)
+                || dto.PhoneNumber.Contains(text, StringComparison.OrdinalIgnoreCase))
+                results.Add(dto);
+        }
+        return results;
     }
 
-    public Task<IReadOnlyList<AdminUserDto>> SearchUsersAsync(string query, CancellationToken cancellationToken)
+    public async Task<AdminUserDto> GetUserAsync(Guid userId, CancellationToken ct)
+        => await ProjectUserAsync(await RequireUserAsync(userId));
+
+    private async Task<User> RequireUserAsync(Guid userId)
+        => await accounts.GetUserByIdAsync(userId) ?? throw new KeyNotFoundException("User not found");
+
+    private async Task ValidateAssignmentAsync(User user, int? agentId)
     {
-        var q = query.Trim();
-        var users = store.Users.Values
-            .Where(user => user.Username.Contains(q, StringComparison.OrdinalIgnoreCase)
-                || (store.MemberProfiles.TryGetValue(user.Id, out var p) && (
-                    p.DisplayName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                    p.PhoneNumber.Contains(q, StringComparison.OrdinalIgnoreCase))))
-            .OrderBy(user => user.Username, StringComparer.OrdinalIgnoreCase)
-            .Select(ToAdminUserDto)
-            .ToArray();
-        return Task.FromResult<IReadOnlyList<AdminUserDto>>(users);
+        if (agentId.HasValue && (!user.Role.Equals("player", StringComparison.OrdinalIgnoreCase)
+            || await accounts.GetAgentByIdAsync(agentId.Value) is not { IsActive: true }))
+            throw new InvalidOperationException("An active agent can be assigned only to a player");
     }
 
-    public Task<AdminUserDto> GetUserAsync(Guid userId, CancellationToken cancellationToken)
+    private async Task ApplyRoleAsync(User user, Guid adminId, string value)
     {
-        if (!store.Users.TryGetValue(userId, out var user))
-            throw new KeyNotFoundException("User not found");
-        return Task.FromResult(ToAdminUserDto(user));
+        var role = NormalizeRole(value);
+        if (user.Id == adminId && role != "admin") throw new InvalidOperationException("You cannot remove your own admin role");
+        if (role == "agent" && await accounts.GetAgentByUserIdAsync(user.Id) is null)
+            throw new InvalidOperationException("This user has no linked agent account");
+        user.Role = role;
     }
 
-    public Task<AdminUserDetailDto> GetUserDetailAsync(Guid userId, CancellationToken cancellationToken)
-    {
-        if (!store.Users.TryGetValue(userId, out var user))
-            throw new KeyNotFoundException("User not found");
+    private static string NormalizeRole(string value)
+        => value.Trim().ToLowerInvariant() is "player" or "agent" or "admin" ? value.Trim().ToLowerInvariant()
+            : throw new ArgumentException("Unknown role");
 
-        store.MemberProfiles.TryGetValue(userId, out var profile);
-        var recentLedger = store.Ledger
-            .Where(row => row.UserId == userId)
-            .OrderByDescending(row => row.CreatedUtc)
-            .Take(25)
-            .Select(ToWalletLedgerDto)
-            .ToArray();
-        var sessions = store.MachineSessions.Values
-            .Where(session => session.UserId == userId)
+    private async Task<AdminUserDto> ProjectUserAsync(User user)
+    {
+        var profile = await accounts.GetProfileAsync(user.Id);
+        var agentId = profile?.AgentId ?? user.AgentId;
+        var agent = agentId is int id ? await accounts.GetAgentByIdAsync(id) : null;
+        return new AdminUserDto(user.Id, user.Username, profile?.DisplayName ?? user.Username, user.PhoneNumber,
+            profile?.WalletBalance ?? 0m, user.Role, user.CreatedUtc, profile?.LastSeenUtc ?? user.CreatedUtc,
+            user.Email, user.FullName, agentId, agent?.Name, user.IsActive);
+    }
+
+    public async Task<AdminUserDetailDto> GetUserDetailAsync(Guid userId, CancellationToken cancellationToken)
+    {
+        var user = await RequireUserAsync(userId);
+        var profile = await accounts.GetProfileAsync(userId);
+        var recentLedger = (await accounts.GetWalletLedgerEntriesAsync(userId)).Take(25).Select(ToWalletLedgerDto).ToArray();
+        var machines = (await accounts.GetMachinesAsync()).ToDictionary(machine => machine.Id, machine => machine.Name);
+        var sessions = (await accounts.GetAllMachineSessionsAsync()).Where(session => session.UserId == userId)
             .OrderByDescending(session => session.LastUpdatedUtc)
-            .Select(ToAdminUserSessionDto)
-            .ToArray();
-        var activeRounds = store.ActiveRounds.Values
-            .Where(round => round.UserId == userId && IsRoundRecoverable(round))
+            .Select(session => ToAdminUserSessionDto(session, machines.GetValueOrDefault(session.MachineId, ""))).ToArray();
+        var activeRounds = (await accounts.ListRoundsAsync(userId)).Where(IsRoundRecoverable)
             .OrderByDescending(round => round.CreatedUtc)
-            .Select(ToAdminActiveRoundDto)
-            .ToArray();
+            .Select(round => ToAdminActiveRoundDto(round, machines.GetValueOrDefault(round.MachineId, ""), user.Username)).ToArray();
 
         var detail = new AdminUserDetailDto(
-            User: ToAdminUserDto(user),
+            User: await ProjectUserAsync(user),
             Email: profile?.Email ?? user.Email,
             FullName: profile?.FullName ?? user.FullName,
             Credit: profile?.Credit ?? 0m,
@@ -245,70 +222,38 @@ public sealed class AdminService(InMemoryDataStore store, PersistenceStore persi
             Sessions: sessions,
             ActiveRounds: activeRounds);
 
-        return Task.FromResult(detail);
+        return detail;
     }
 
-    public Task<WalletLedgerEntryDto> AdminCreditAsync(Guid adminId, AdminCreditRequest request, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<AdminMachineDto>> ListMachinesAsync(CancellationToken cancellationToken)
     {
-        if (!store.MemberProfiles.TryGetValue(request.TargetUserId, out var profile))
-            throw new KeyNotFoundException("Target user not found");
-        if (request.Amount == 0) throw new InvalidOperationException("Amount must be non-zero");
-        var absAmount = Math.Abs(request.Amount);
-        if (absAmount > 100000000m) throw new InvalidOperationException("Amount absolute value cannot exceed 100,000,000");
-
-        if (string.IsNullOrWhiteSpace(request.Reason)) throw new InvalidOperationException("Reason is required");
-        var cleanReason = request.Reason.Trim();
-        if (cleanReason.Length < 3 || cleanReason.Length > 100 || !System.Text.RegularExpressions.Regex.IsMatch(cleanReason, @"^[a-zA-Z0-9\s._\-()!]+$"))
-            throw new InvalidOperationException("Reason must be 3-100 characters and contain alphanumeric characters, spaces, or simple punctuation (dots, underscores, dashes, parens, exclamation).");
-
-        if (profile.WalletBalance + request.Amount < 0) throw new InvalidOperationException("Insufficient wallet balance for debit");
-
-        profile.WalletBalance += request.Amount;
-        var row = new WalletLedgerEntry
+        var machines = await accounts.GetMachinesAsync();
+        var sessions = await accounts.GetAllMachineSessionsAsync();
+        var rounds = (await accounts.ListRoundsAsync()).Where(IsRoundRecoverable).ToLookup(round => round.MachineId);
+        var usernames = (await accounts.ListUsersAsync()).ToDictionary(user => user.Id, user => user.Username);
+        var results = new List<AdminMachineDto>();
+        foreach (var machine in machines.OrderBy(machine => machine.Id))
         {
-            UserId = request.TargetUserId,
-            Amount = request.Amount,
-            Type = request.Amount > 0 ? "AdminCredit" : "AdminDebit",
-            Reference = $"admin:{adminId:N}:{Slug(request.Reason)}",
-            BalanceAfter = profile.WalletBalance,
-            CreatedUtc = DateTime.UtcNow
-        };
-        store.Ledger.Add(row);
-        PersistStateSafe(cancellationToken);
-        return Task.FromResult(new WalletLedgerEntryDto(row.Id, row.Amount, row.BalanceAfter, row.Type, row.Reference, row.CreatedUtc));
-    }
-
-    public Task<IReadOnlyList<AdminMachineDto>> ListMachinesAsync(CancellationToken cancellationToken)
-    {
-        var machines = store.Machines.Values.OrderBy(machine => machine.Id).Select(ToAdminMachineDto).ToArray();
-        return Task.FromResult<IReadOnlyList<AdminMachineDto>>(machines);
-    }
-
-    public Task<AdminMachineDto> GetMachineAsync(int machineId, CancellationToken cancellationToken)
-    {
-        var machine = store.Machines.Values.FirstOrDefault(m => m.Id == machineId) ?? throw new KeyNotFoundException("Machine not found");
-        return Task.FromResult(ToAdminMachineDto(machine));
-    }
-
-    public Task<AdminMachineDetailDto> GetMachineDetailAsync(int machineId, CancellationToken cancellationToken)
-    {
-        var machine = store.Machines.Values.FirstOrDefault(m => m.Id == machineId) ?? throw new KeyNotFoundException("Machine not found");
-        if (!store.MachineLedgers.TryGetValue(machineId, out var ledger))
-        {
-            ledger = new MachineLedgerState
-            {
-                MachineId = machine.Id,
-                MachineSerial = machine.MachineSerial,
-                MachineSerie = machine.MachineSerie,
-                MachineKent = machine.VariantState.Contains("MachineKent") ? System.Text.Json.JsonDocument.Parse(machine.VariantState).RootElement.GetProperty("MachineKent").GetString() ?? string.Empty : string.Empty
-            };
+            var ledger = await accounts.GetOrInitializeMachineLedgerAsync(machine.Id);
+            results.Add(ToAdminMachineDto(machine, ledger, sessions, rounds[machine.Id], usernames));
         }
+        return results;
+    }
 
-        var activeRounds = store.ActiveRounds.Values
+    public async Task<AdminMachineDto> GetMachineAsync(int machineId, CancellationToken cancellationToken)
+        => (await GetMachineDetailAsync(machineId, cancellationToken)).Machine;
+
+    public async Task<AdminMachineDetailDto> GetMachineDetailAsync(int machineId, CancellationToken cancellationToken)
+    {
+        var machine = await accounts.GetMachineAsync(machineId) ?? throw new KeyNotFoundException("Machine not found");
+        var ledger = await accounts.GetOrInitializeMachineLedgerAsync(machineId);
+        var sessions = await accounts.GetAllMachineSessionsAsync();
+        var usernames = (await accounts.ListUsersAsync()).ToDictionary(user => user.Id, user => user.Username);
+        var rounds = (await accounts.ListRoundsAsync())
             .Where(round => round.MachineId == machineId && IsRoundRecoverable(round))
-            .OrderByDescending(round => round.CreatedUtc)
-            .Select(ToAdminActiveRoundDto)
-            .ToArray();
+            .OrderByDescending(round => round.CreatedUtc).ToArray();
+        var activeRounds = rounds.Select(round => ToAdminActiveRoundDto(round, machine.Name,
+            usernames.GetValueOrDefault(round.UserId, round.UserId.ToString("N")))).ToArray();
         var cabinetDevices = store.CabinetDevices.Values
             .Where(device => device.MachineId == machineId)
             .OrderBy(device => device.DisplayName, StringComparer.OrdinalIgnoreCase)
@@ -316,7 +261,7 @@ public sealed class AdminService(InMemoryDataStore store, PersistenceStore persi
             .ToArray();
 
         var detail = new AdminMachineDetailDto(
-            Machine: ToAdminMachineDto(machine),
+            Machine: ToAdminMachineDto(machine, ledger, sessions, rounds, usernames),
             DoorState: ledger.DoorState.ToString(),
             Active: ledger.Active,
             Ready: ledger.Ready,
@@ -332,19 +277,37 @@ public sealed class AdminService(InMemoryDataStore store, PersistenceStore persi
             ActiveRounds: activeRounds,
             CabinetDevices: cabinetDevices);
 
-        return Task.FromResult(detail);
+        return detail;
     }
 
-    public Task<AdminMachineDto> ResetMachineAsync(Guid adminId, int machineId, CancellationToken cancellationToken)
-    {
-        var machine = store.Machines.Values.FirstOrDefault(m => m.Id == machineId) ?? throw new KeyNotFoundException("Machine not found");
-        if (store.ActiveRounds.Values.Any(r => r.MachineId == machineId && IsRoundRecoverable(r)))
-            throw new InvalidOperationException("Cannot reset machine with active rounds");
-        if (!store.MachineLedgers.TryGetValue(machineId, out var ledger))
-            throw new KeyNotFoundException("Machine ledger not found");
+    public Task<AdminMachineDto> ResetMachineAsync(Guid adminId, int machineId, CancellationToken ct)
+        => ResetMachineCoreAsync(adminId, machineId, force: false, ct);
 
-        lock (store.LedgerSync)
+    public Task<AdminMachineDto> ForceResetMachineAsync(Guid adminId, int machineId, CancellationToken ct)
+        => ResetMachineCoreAsync(adminId, machineId, force: true, ct);
+
+    private async Task<AdminMachineDto> ResetMachineCoreAsync(Guid adminId, int machineId, bool force, CancellationToken ct)
+    {
+        await accounts.ExecuteAtomicallyAsync(async () =>
         {
+            if (await accounts.GetMachineAsync(machineId) is null) throw new KeyNotFoundException("Machine not found");
+            var rounds = (await accounts.ListRoundsAsync()).Where(round => round.MachineId == machineId && IsRoundRecoverable(round)).ToArray();
+            if (!force && rounds.Length > 0)
+                throw new InvalidOperationException("Cannot reset machine with active rounds");
+            var sessions = (await accounts.GetAllMachineSessionsAsync()).Where(session => session.MachineId == machineId).ToArray();
+            var owners = sessions.Select(session => session.UserId).Concat(rounds.Select(round => round.UserId)).Distinct();
+            foreach (var owner in owners)
+            {
+                await Gameplay.CashOutAsync(owner, machineId, ct, bypassRules: true);
+                if (await accounts.GetMachineSessionAsync(owner, machineId) is { } session)
+                {
+                    session.CounterplayScore = 0;
+                    await accounts.UpdateMachineSessionAsync(session);
+                }
+            }
+            if (await accounts.GetSeatAsync(machineId) is { } seat)
+                await accounts.RemoveSeatAsync(seat);
+            var ledger = await accounts.GetOrInitializeMachineLedgerAsync(machineId);
             var cfg = EngineConfig.Default;
             ledger.CapitalIn = 0;
             ledger.CapitalOut = 0;
@@ -369,242 +332,50 @@ public sealed class AdminService(InMemoryDataStore store, PersistenceStore persi
             ledger.JackpotFourOfAKindB = cfg.JackpotFourOfAKindStart;
             ledger.ActiveFourOfAKindSlot = 0;
             ledger.JackpotStraightFlush = cfg.JackpotStraightFlushStart;
+            ledger.JackpotKent = cfg.JackpotKentStart;
+            ledger.KentStreak = 0;
 
-            foreach (var session in store.MachineSessions.Values.Where(s => s.MachineId == machineId))
+
+            await accounts.UpdateMachineLedgerAsync(ledger);
+            await accounts.AddWalletLedgerEntryAsync(new WalletLedgerEntry
             {
-                session.MachineCredits = 0m;
-                session.TotalCashIn = 0m;
-                session.IsMachineClosed = false;
-                session.CounterplayScore = 0;
-                session.LastUpdatedUtc = DateTime.UtcNow;
-            }
-        }
-
-        store.Ledger.Add(new WalletLedgerEntry
-        {
-            UserId = adminId,
-            Amount = 0,
-            Type = "AdminMachineReset",
-            Reference = $"machine:{machineId}:reset",
-            BalanceAfter = store.MemberProfiles.TryGetValue(adminId, out var p) ? p.WalletBalance : 0,
-            CreatedUtc = DateTime.UtcNow
-        });
-
-        PersistStateSafe(cancellationToken);
-        return Task.FromResult(ToAdminMachineDto(machine));
+                UserId = adminId, Type = force ? "AdminForceReset" : "AdminMachineReset",
+                Reference = $"machine:{machineId}:reset", BalanceAfter = (await accounts.GetProfileAsync(adminId))?.WalletBalance ?? 0m
+            });
+            return true;
+        }, ct);
+        PersistStateSafe(ct);
+        return await GetMachineAsync(machineId, ct);
     }
 
-    /// <summary>
-    /// Force-reset a machine even if it has active rounds/DU sessions.
-    /// Clears all active rounds, settles any pending payouts to wallet, and resets the ledger.
-    /// Use this to unstick machines with stuck DU sessions from disconnected players.
-    /// </summary>
-    public Task<AdminMachineDto> ForceResetMachineAsync(Guid adminId, int machineId, CancellationToken cancellationToken)
+    public async Task<AdminUserDto> ForceEndSessionAsync(Guid adminId, Guid userId, int machineId, CancellationToken ct)
     {
-        var machine = store.Machines.Values.FirstOrDefault(m => m.Id == machineId)
-            ?? throw new KeyNotFoundException("Machine not found");
-        if (!store.MachineLedgers.TryGetValue(machineId, out var ledger))
-            throw new KeyNotFoundException("Machine ledger not found");
-
-        // Force-clear all active rounds for this machine
-        var stuckRounds = store.ActiveRounds.Values
-            .Where(r => r.MachineId == machineId)
-            .Select(r => r.RoundId)
-            .ToList();
-        foreach (var roundId in stuckRounds)
+        await accounts.ExecuteAtomicallyAsync(async () =>
         {
-            store.ActiveRounds.TryRemove(roundId, out _);
-        }
-
-        // Force-settle all machine sessions — return credits to wallet
-        foreach (var session in store.MachineSessions.Values.Where(s => s.MachineId == machineId))
-        {
-            if (session.MachineCredits > 0m && store.MemberProfiles.TryGetValue(session.UserId, out var profile))
-            {
-                lock (store.LedgerSync)
-                {
-                    profile.WalletBalance += session.MachineCredits;
-                }
-                store.Ledger.Add(new WalletLedgerEntry
-                {
-                    UserId = session.UserId,
-                    Amount = session.MachineCredits,
-                    Type = "ForceCashout",
-                    Reference = $"machine:{machineId}:force_reset",
-                    BalanceAfter = profile.WalletBalance,
-                    CreatedUtc = DateTime.UtcNow
-                });
-            }
-            session.MachineCredits = 0m;
-            session.TotalCashIn = 0m;
-            session.IsMachineClosed = false;
-            session.CounterplayScore = 0;
-            session.LastUpdatedUtc = DateTime.UtcNow;
-        }
-
-        // Reset ledger
-        lock (store.LedgerSync)
-        {
-            var cfg = EngineConfig.Default;
-            ledger.CapitalIn = 0;
-            ledger.CapitalOut = 0;
-            ledger.BaseCapitalOut = 0;
-            ledger.JackpotCapitalOut = 0;
-            ledger.DoubleUpCapitalOut = 0;
-            ledger.RoundCount = 0;
-            ledger.TargetRtp = cfg.TargetRtp;
-            ledger.LastDistributionMode = DistributionMode.Neutral;
-            ledger.LastRoundUtc = DateTime.UtcNow;
-            ledger.LastPayoutScale = cfg.DefaultPayoutScale;
-            ledger.ConsecutiveLosses = 0;
-            ledger.RoundsSinceMediumWin = 0;
-            ledger.CooldownRoundsRemaining = 0;
-            ledger.NetSinceLastClose = 0;
-            ledger.LastCloseRoundNumber = 0;
-            ledger.LastWinChannel = WinChannel.None;
-            ledger.RoundsSinceLucky5Hit = 0;
-            ledger.JackpotFullHouse = cfg.JackpotFullHouseStart;
-            ledger.JackpotFullHouseRank = 14;
-            ledger.JackpotFourOfAKindA = cfg.JackpotFourOfAKindStart;
-            ledger.JackpotFourOfAKindB = cfg.JackpotFourOfAKindStart;
-            ledger.ActiveFourOfAKindSlot = 0;
-            ledger.JackpotStraightFlush = cfg.JackpotStraightFlushStart;
-        }
-
-        store.Ledger.Add(new WalletLedgerEntry
-        {
-            UserId = adminId,
-            Amount = 0,
-            Type = "AdminForceReset",
-            Reference = $"machine:{machineId}:force_reset:{stuckRounds.Count}_rounds_cleared",
-            BalanceAfter = store.MemberProfiles.TryGetValue(adminId, out var p) ? p.WalletBalance : 0,
-            CreatedUtc = DateTime.UtcNow
-        });
-
-        PersistStateSafe(cancellationToken);
-        return Task.FromResult(ToAdminMachineDto(machine));
+            await RequireUserAsync(userId);
+            if (await accounts.GetMachineSessionAsync(userId, machineId) is not null)
+                await Gameplay.CashOutAsync(userId, machineId, ct, bypassRules: true);
+            if (await accounts.GetSeatAsync(machineId) is { } seat && seat.UserId == userId)
+                await accounts.RemoveSeatAsync(seat);
+            return true;
+        }, ct);
+        PersistStateSafe(ct);
+        return await GetUserAsync(userId, ct);
     }
 
-    /// <summary>
-    /// Force-end a specific player's session on a machine.
-    /// Settles remaining credits to wallet and clears the session.
-    /// </summary>
-    public Task<AdminUserDto> ForceEndSessionAsync(Guid adminId, Guid userId, int machineId, CancellationToken cancellationToken)
-    {
-        if (!store.Users.TryGetValue(userId, out var user))
-            throw new KeyNotFoundException("User not found");
-
-        // Clear active rounds for this user on this machine
-        var userRounds = store.ActiveRounds.Values
-            .Where(r => r.UserId == userId && r.MachineId == machineId)
-            .Select(r => r.RoundId)
-            .ToList();
-        foreach (var roundId in userRounds)
+    public Task<DoorState> SetDoorStateAsync(int machineId, DoorState doorState, CancellationToken ct)
+        => accounts.ExecuteAtomicallyAsync(async () =>
         {
-            store.ActiveRounds.TryRemove(roundId, out _);
-        }
-
-        // Settle session credits to wallet
-        var session = store.MachineSessions.Values
-            .FirstOrDefault(s => s.UserId == userId && s.MachineId == machineId);
-        if (session is not null)
-        {
-            if (session.MachineCredits > 0m && store.MemberProfiles.TryGetValue(userId, out var profile))
-            {
-                lock (store.LedgerSync)
-                {
-                    profile.WalletBalance += session.MachineCredits;
-                }
-                store.Ledger.Add(new WalletLedgerEntry
-                {
-                    UserId = userId,
-                    Amount = session.MachineCredits,
-                    Type = "ForceCashout",
-                    Reference = $"machine:{machineId}:force_end_session",
-                    BalanceAfter = profile.WalletBalance,
-                    CreatedUtc = DateTime.UtcNow
-                });
-            }
-            session.MachineCredits = 0m;
-            session.TotalCashIn = 0m;
-            session.IsMachineClosed = false;
-            session.CounterplayScore = 0;
-            session.LastUpdatedUtc = DateTime.UtcNow;
-        }
-
-        store.Ledger.Add(new WalletLedgerEntry
-        {
-            UserId = adminId,
-            Amount = 0,
-            Type = "AdminForceEndSession",
-            Reference = $"user:{userId}:machine:{machineId}:force_end",
-            BalanceAfter = store.MemberProfiles.TryGetValue(adminId, out var p) ? p.WalletBalance : 0,
-            CreatedUtc = DateTime.UtcNow
-        });
-
-        PersistStateSafe(cancellationToken);
-        return Task.FromResult(ToAdminUserDto(user));
-    }
-
-    public Task<DoorState> SetDoorStateAsync(int machineId, DoorState doorState, CancellationToken cancellationToken)
-    {
-        if (!store.MachineLedgers.TryGetValue(machineId, out var ledger))
-            throw new KeyNotFoundException("Machine ledger not found");
-
-        lock (store.LedgerSync)
-        {
+            if (await accounts.GetMachineAsync(machineId) is null) throw new KeyNotFoundException("Machine not found");
+            var ledger = await accounts.GetOrInitializeMachineLedgerAsync(machineId);
             ledger.DoorState = doorState;
-        }
+            await accounts.UpdateMachineLedgerAsync(ledger);
+            PersistStateSafe(ct);
+            return doorState;
+        }, ct);
 
-        PersistStateSafe(cancellationToken);
-        return Task.FromResult(doorState);
-    }
-
-    public async Task<WalletLedgerEntryDto> RechargeBonusAsync(Guid userId, decimal rechargeAmount, CancellationToken cancellationToken)
+    private static AdminUserSessionDto ToAdminUserSessionDto(MachineSessionState session, string machineName)
     {
-        if (userId == Guid.Empty)
-            throw new ArgumentException("User ID cannot be empty.");
-        if (rechargeAmount <= 0 || rechargeAmount > 100000000m)
-            throw new ArgumentException("Recharge amount must be between 0.01 and 100,000,000.");
-
-        if (!store.MemberProfiles.TryGetValue(userId, out var profile))
-            throw new KeyNotFoundException("Profile not found");
-
-        // Tiered bonus structure based on recharge amount
-        decimal bonusPercentage = rechargeAmount switch
-        {
-            >= 10_000_000 => 0.20m, // 20% bonus for 10M+
-            >= 5_000_000 => 0.15m,  // 15% bonus for 5M+
-            >= 1_000_000 => 0.10m,  // 10% bonus for 1M+
-            >= 500_000 => 0.05m,    // 5% bonus for 500K+
-            _ => 0m                 // No bonus for smaller amounts
-        };
-
-        var bonusAmount = rechargeAmount * bonusPercentage;
-        var totalAmount = rechargeAmount + bonusAmount;
-
-        profile.WalletBalance += totalAmount;
-        profile.BonusRechargeCount++;
-        profile.BonusDate = DateTime.UtcNow;
-
-        var row = new WalletLedgerEntry
-        {
-            UserId = userId,
-            Amount = totalAmount,
-            Type = "RechargeBonus",
-            Reference = $"Recharge: {rechargeAmount:N0}, Bonus: {bonusAmount:N0}",
-            BalanceAfter = profile.WalletBalance,
-            CreatedUtc = DateTime.UtcNow
-        };
-
-        store.Ledger.Add(row);
-        PersistStateSafe(cancellationToken);
-        return new WalletLedgerEntryDto(row.Id, row.Amount, row.BalanceAfter, row.Type, row.Reference, row.CreatedUtc);
-    }
-
-    private AdminUserSessionDto ToAdminUserSessionDto(MachineSessionState session)
-    {
-        var machineName = store.Machines.TryGetValue(session.MachineId, out var machine) ? machine.Name : string.Empty;
         return new AdminUserSessionDto(
             session.SessionId,
             session.MachineId,
@@ -617,14 +388,8 @@ public sealed class AdminService(InMemoryDataStore store, PersistenceStore persi
             session.LastUpdatedUtc);
     }
 
-    private AdminActiveRoundDto ToAdminActiveRoundDto(GameRound round)
+    private static AdminActiveRoundDto ToAdminActiveRoundDto(GameRound round, string machineName, string username)
     {
-        var username = store.MemberProfiles.TryGetValue(round.UserId, out var profile)
-            ? profile.Username
-            : store.Users.TryGetValue(round.UserId, out var user)
-                ? user.Username
-                : round.UserId.ToString("N");
-        var machineName = store.Machines.TryGetValue(round.MachineId, out var machine) ? machine.Name : string.Empty;
         var phase = round.DoubleUpSession is not null && !round.DoubleUpSession.IsTerminal
             ? "DoubleUp"
             : round.IsCompleted
@@ -677,37 +442,17 @@ public sealed class AdminService(InMemoryDataStore store, PersistenceStore persi
             activeSessionCount);
     }
 
-    private AdminUserDto ToAdminUserDto(User user)
-    {
-        store.MemberProfiles.TryGetValue(user.Id, out var profile);
-        var agent = user.AgentId.HasValue && store.Agents.TryGetValue(user.AgentId.Value, out var a) ? a : null;
-        return new AdminUserDto(
-            user.Id,
-            user.Username,
-            profile?.DisplayName ?? user.Username,
-            user.PhoneNumber,
-            profile?.WalletBalance ?? 0m,
-            user.Role,
-            user.CreatedUtc,
-            profile?.LastSeenUtc ?? user.CreatedUtc,
-            user.Email,
-            user.FullName,
-            user.AgentId,
-            agent?.Name
-        );
-    }
-
-    private AdminMachineDto ToAdminMachineDto(Machine machine)
+    private static AdminMachineDto ToAdminMachineDto(Machine machine, MachineLedgerState ledger,
+        IEnumerable<MachineSessionState> allSessions, IEnumerable<GameRound> rounds, IReadOnlyDictionary<Guid, string> usernames)
     {
         var cfg = EngineConfig.Default;
-        store.MachineLedgers.TryGetValue(machine.Id, out var ledger);
-        var sessions = store.MachineSessions.Values
+        var sessions = allSessions
             .Where(s => s.MachineId == machine.Id)
             .OrderByDescending(s => s.LastUpdatedUtc)
             .Select(s => new AdminMachineSessionDto(
                 s.SessionId,
                 s.UserId,
-                store.MemberProfiles.TryGetValue(s.UserId, out var p) ? p.Username : s.UserId.ToString("N"),
+                usernames.GetValueOrDefault(s.UserId, s.UserId.ToString("N")),
                 s.MachineCredits,
                 s.TotalCashIn,
                 s.IsMachineClosed,
@@ -715,8 +460,8 @@ public sealed class AdminService(InMemoryDataStore store, PersistenceStore persi
                 s.LastUpdatedUtc))
             .ToArray();
         var baseRtp = ledger is null || ledger.CapitalIn <= 0m ? 0m : decimal.Round(ledger.BaseCapitalOut / ledger.CapitalIn, 4);
-        var activeRounds = store.ActiveRounds.Values.Count(r => r.MachineId == machine.Id && IsRoundRecoverable(r));
-        var activePlayers = store.ActiveRounds.Values.Where(r => r.MachineId == machine.Id && IsRoundRecoverable(r)).Select(r => r.UserId).Distinct().Count();
+        var activeRounds = rounds.Count();
+        var activePlayers = rounds.Select(round => round.UserId).Distinct().Count();
         return new AdminMachineDto(
             machine.Id,
             machine.Name,
@@ -747,19 +492,7 @@ public sealed class AdminService(InMemoryDataStore store, PersistenceStore persi
     }
 
     private static bool IsRoundRecoverable(GameRound round)
-        => !round.IsCompleted || (!round.IsPayoutSettled && round.WinAmount > 0m);
-
-    private static string Slug(string value)
-    {
-        var sb = new StringBuilder();
-        foreach (var ch in value.Trim())
-        {
-            if (char.IsLetterOrDigit(ch)) sb.Append(char.ToLowerInvariant(ch));
-            else if (sb.Length == 0 || sb[^1] != '-') sb.Append('-');
-        }
-        var slug = sb.ToString().Trim('-');
-        return slug.Length == 0 ? "note" : slug[..Math.Min(slug.Length, 40)];
-    }
+        => !round.IsCompleted || round.OutstandingAward > 0m;
 
     private void PersistStateSafe(CancellationToken cancellationToken)
     {
