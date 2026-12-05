@@ -33,8 +33,9 @@ jobs:
         env:
           ASPNETCORE_ENVIRONMENT: Development
           DOTNET_ENVIRONMENT: Development
+          PORT: '5051'
         run: |
-          dotnet run --project server/src/Lucky5.Api/Lucky5.Api.csproj --no-build --no-launch-profile -- --urls http://127.0.0.1:5051 > /tmp/lucky5-api.log 2>&1 &
+          dotnet run --project server/src/Lucky5.Api/Lucky5.Api.csproj --no-build --no-launch-profile > /tmp/lucky5-api.log 2>&1 &
           api_pid=$!
           trap 'kill "$api_pid" 2>/dev/null || true' EXIT
           if ! curl --fail --silent --show-error --retry 30 --retry-connrefused --retry-delay 1 --max-time 2 http://127.0.0.1:5051/health/live; then
