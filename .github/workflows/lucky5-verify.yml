@@ -1,0 +1,55 @@
+name: Lucky5 Verify
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lucky5-verify-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Lucky5 verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - name: Build the solution
+        run: dotnet build server/Lucky5.sln -c Release
+      - name: Run xUnit
+        run: dotnet test server/tests/Lucky5.Tests/Lucky5.Tests.csproj -c Release --no-build --logger "console;verbosity=normal"
+      - name: Run the standalone backend regressions
+        run: dotnet run --project server/tests/Lucky5.Tests/Lucky5.Tests.csproj -c Release --no-build
+      - name: Run all frontend tests
+        run: node --test tests/frontend/*.test.mjs
+      - name: Install the locked Chromium tooling
+        run: |
+          npm ci --ignore-scripts
+          ./node_modules/.bin/playwright install --with-deps chromium
+      - name: Verify cabinet startup on desktop and mobile
+        run: |
+          dotnet run --project server/src/Lucky5.Api/Lucky5.Api.csproj -c Release --no-build --no-launch-profile -- --urls http://127.0.0.1:5051 > /tmp/lucky5-api.log 2>&1 &
+          api_pid=$!
+          trap 'kill "$api_pid" 2>/dev/null || true' EXIT
+          if ! curl --fail --silent --show-error --retry 30 --retry-connrefused --retry-delay 1 --max-time 2 http://127.0.0.1:5051/health/live; then
+            tail -n 100 /tmp/lucky5-api.log
+            exit 1
+          fi
+          node tests/e2e/cabinet-startup.mjs
+        env:
+          ASPNETCORE_ENVIRONMENT: Development
+          DOTNET_ENVIRONMENT: Development
