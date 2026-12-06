@@ -1,6 +1,6 @@
 # Working on a Lucky5 task
 
-Start with the symptom, choose a row below, and follow the links into the implementation. Run commands from the repository root. The [engineering plan](../ONLINE_GAME_IMPLEMENTATION_PLAN.md) records the baseline and agreed behavior. The [verification guide](../ONLINE_GAME_VERIFICATION.md) lists current commands and open release gates.
+Start with the symptom, choose a row below, and follow the links into the implementation. Run commands from the repository root. The [parent roadmap](../ONLINE_GAME_IMPLEMENTATION_PLAN.md#simulated-credit-release-handoff) records the current refs, merged handoff, dependency order and next owner. Check the [first cabinet PR](../ONLINE_GAME_IMPLEMENTATION_PLAN.md#first-cabinet-pr-after-the-baseline) before claiming a gameplay change. The [verification guide](../ONLINE_GAME_VERIFICATION.md) lists current commands and open release gates.
 
 | Task | Skill |
 |---|---|
