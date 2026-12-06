@@ -147,27 +147,32 @@ for (const scenario of [
                 await page.unroute('**/api/Game/cabinet/command', checkReelStop);
                 const score = page.locator('#btn-take-score');
                 await expect(score).toBeEnabled({ timeout: 15000 });
+                await expect(status).toBeEmpty();
 
                 let committedCommand;
-                await page.route('**/api/Game/cabinet/command', async route => {
+                const commandPath = '**/api/Game/cabinet/command';
+                const dropUnprotectedCollection = async route => {
                     const command = route.request().postDataJSON();
                     if (command.command_type !== 'take_score' || committedCommand) return route.continue();
                     const committed = await route.fetch();
                     expect((await committed.json()).data.accepted).toBe(true);
                     committedCommand = command.command_id;
                     await route.abort('failed');
-                });
+                };
+                await page.route(commandPath, dropUnprotectedCollection);
                 const retried = commandResponse('take_score');
                 await score.click();
                 const retry = await retried;
                 expect(retry.request().postDataJSON().command_id).toBe(committedCommand);
                 expect((await retry.json()).data.status).toBe('duplicate');
+                await page.unroute(commandPath, dropUnprotectedCollection);
                 await expect.poll(async () => Number((await readSnapshot()).credits.machine_credits))
                     .toBe(scenario.funding - scenario.stake - ante + guessed.currentAmount);
                 expect(Number((await readSnapshot()).credits.pending_win_amount)).toBe(0);
                 expect(Number((await readSnapshot()).credits.last_played_stake)).toBe(scenario.stake);
                 await expect(page.locator('#stake-display span')).toHaveText('10,100');
                 await expect(deal).toBeEnabled({ timeout: 15000 });
+                await expect(status).toBeEmpty();
                 expect(Number((await readSnapshot()).credits.repeat_stake)).toBe(10100);
 
                 await bet.click();
@@ -177,19 +182,23 @@ for (const scenario of [
 
                 await deal.click();
                 await expect.poll(async () => (await readSnapshot()).game_state).toBe('hold');
-                await expect(deal).toBeEnabled({ timeout: 15000 });
-                await setHolds((await readSnapshot()).hand.advised_holds);
-                await deal.click();
-                const switchButton = page.getByRole('button', { name: 'SWITCH', exact: true });
-                await expect(switchButton).toBeEnabled({ timeout: 15000 });
-                await expect(status).toBeEmpty();
-                const switched = commandResponse('double_up_switch');
-                await switchButton.click();
-                const protectedRound = (await (await switched).json()).data.action_result;
-                expect(protectedRound.dealerCard.code).toBe('5S');
-                expect(protectedRound.isNoLoseActive).toBe(true);
-                await expect(status).toHaveText('LUCKY5 IS ACTIVE');
-                await expect(status).toBeVisible();
+                const drawAndSwitchToProtection = async () => {
+                    await expect(deal).toBeEnabled({ timeout: 15000 });
+                    await setHolds((await readSnapshot()).hand.advised_holds);
+                    await deal.click();
+                    const switchButton = page.getByRole('button', { name: 'SWITCH', exact: true });
+                    await expect(switchButton).toBeEnabled({ timeout: 15000 });
+                    await expect(status).toBeEmpty();
+                    const switched = commandResponse('double_up_switch');
+                    await switchButton.click();
+                    const protectedRound = (await (await switched).json()).data.action_result;
+                    expect(protectedRound.dealerCard.code).toBe('5S');
+                    expect(protectedRound.isNoLoseActive).toBe(true);
+                    await expect(status).toHaveText('LUCKY5 IS ACTIVE');
+                    await expect(status).toBeVisible();
+                    await expect(score).toBeEnabled({ timeout: 15000 });
+                };
+                await drawAndSwitchToProtection();
                 await expect(status).toHaveCSS('color', 'rgb(255, 101, 95)');
                 const lastPayout = await paytable.locator('.pay-row').last().boundingBox();
                 const label = await status.boundingBox();
@@ -210,12 +219,109 @@ for (const scenario of [
 
                 await page.reload();
                 await expect(status).toHaveText('LUCKY5 IS ACTIVE', { timeout: 15000 });
-                expect((await readSnapshot()).double_up.is_lucky5_active).toBe(true);
                 await expect(score).toBeEnabled({ timeout: 15000 });
-                await score.click();
-                await expect.poll(async () => (await readSnapshot()).game_state).toBe('idle');
-                await expect(status).toBeEmpty();
-                await expect(betLabel).toBeVisible();
+
+                const protectedBefore = await readSnapshot();
+                expect(protectedBefore.double_up.is_lucky5_active).toBe(true);
+                const credits = page.locator('#credits span');
+                const checkSettlement = async (before, settled) => {
+                    const expectedCredits = Number(before.credits.machine_credits) + Number(before.credits.pending_win_amount);
+                    await expect(status).toBeEmpty();
+                    expect(settled.game_state).toBe('idle');
+                    expect(Number(settled.credits.machine_credits)).toBe(expectedCredits);
+                    expect(Number(settled.credits.pending_win_amount)).toBe(0);
+                    expect(settled.double_up?.is_lucky5_active).not.toBe(true);
+                    const entries = await page.evaluate(async round => {
+                        const response = await fetch('/api/Auth/MemberHistory', {
+                            headers: { Authorization: 'Bearer ' + sessionStorage.getItem('lucky5_token') }
+                        });
+                        if (!response.ok) throw new Error('Member history HTTP ' + response.status);
+                        return (await response.json()).data.filter(entry => entry.type === 'DoubleUpCashout'
+                            && entry.reference === round.replaceAll('-', ''));
+                    }, before.double_up.round_id);
+                    expect(entries).toEqual([expect.objectContaining({
+                        amount: Number(before.credits.pending_win_amount), balanceAfter: expectedCredits
+                    })]);
+                    await expect(credits).toHaveText(expectedCredits.toLocaleString('en-US'));
+                    await expect(deal).toBeEnabled({ timeout: 15000 });
+                };
+
+                let rejectedCommand;
+                const pendingScore = Promise.withResolvers();
+                const sendRejection = Promise.withResolvers();
+                const finishRecovery = Promise.withResolvers();
+                const collectionRequests = [];
+                const rejectFirstCollection = async route => {
+                    const command = route.request().postDataJSON();
+                    if (command.command_type !== 'take_score') return route.continue();
+                    collectionRequests.push(command);
+                    if (collectionRequests.length > 1) return route.continue();
+                    pendingScore.resolve();
+                    await sendRejection.promise;
+                    // The local API rejects a stale version before settlement and returns its protected snapshot.
+                    const rejection = await route.fetch({ postData: { ...command, expected_state_version: command.expected_state_version - 1 } });
+                    await route.fulfill({ response: rejection });
+                };
+                const snapshotPath = `**/api/Game/machine/${scenario.machine}/cabinet-snapshot`;
+                const holdRecoverySnapshot = async route => {
+                    await finishRecovery.promise;
+                    await route.continue();
+                };
+                await page.route(commandPath, rejectFirstCollection);
+                try {
+                    await test.step('keeps protection visible while collection is pending and blocks repeat input', async () => {
+                        await score.click();
+                        await pendingScore.promise;
+                        await expect(score).toBeDisabled();
+                        await score.tap({ force: true });
+                        const pending = await readSnapshot();
+                        expect(collectionRequests).toHaveLength(1);
+                        expect(pending.state_version).toBe(protectedBefore.state_version);
+                        expect(pending.double_up.is_lucky5_active).toBe(true);
+                        expect(pending.credits).toEqual(protectedBefore.credits);
+                        await expect.soft(status, 'protection while TAKE SCORE is pending')
+                            .toHaveText('LUCKY5 IS ACTIVE', { timeout: 1000 });
+                        await expect(status).toBeVisible();
+                    });
+
+                    await test.step('retains the protected round on rejection before any recovery GET', async () => {
+                        await page.route(snapshotPath, holdRecoverySnapshot);
+                        const rejected = commandResponse('take_score');
+                        sendRejection.resolve();
+                        const response = await rejected;
+                        expect(response.status()).toBe(409);
+                        const rejection = (await response.json()).data;
+                        expect(rejection.status).toBe('stale_state');
+                        expect(rejection.snapshot.double_up.is_lucky5_active).toBe(true);
+                        expect(rejection.snapshot.credits).toEqual(protectedBefore.credits);
+                        rejectedCommand = response.request().postDataJSON();
+                        await expect.poll(() => page.evaluate(key => sessionStorage.getItem(key), `lucky5_command:tester:${scenario.machine}`)).toBeNull();
+                        await expect.soft(status, 'protection after rejection without a recovery GET')
+                            .toHaveText('LUCKY5 IS ACTIVE', { timeout: 1000 });
+                        await expect(status).toBeVisible();
+                        await expect(credits).toHaveText(Number(protectedBefore.credits.machine_credits).toLocaleString('en-US'));
+                        await expect(score).toBeEnabled();
+                    });
+                } finally {
+                    sendRejection.resolve();
+                    finishRecovery.resolve();
+                    await page.unroute(snapshotPath, holdRecoverySnapshot);
+                    await page.unroute(commandPath, rejectFirstCollection);
+                }
+
+                await test.step('retries the rejected collection and clears protection on successful settlement', async () => {
+                    await expect(score).toBeEnabled({ timeout: 15000 });
+                    await expect(status).toHaveText('LUCKY5 IS ACTIVE');
+                    const accepted = commandResponse('take_score');
+                    await score.click();
+                    const response = await accepted;
+                    expect(response.request().postDataJSON().command_id).not.toBe(rejectedCommand.command_id);
+                    const receipt = (await response.json()).data;
+                    expect(receipt.status).toBe('accepted');
+                    expect(receipt.action_result.roundId).toBe(protectedBefore.double_up.round_id);
+                    await checkSettlement(protectedBefore, receipt.snapshot);
+                    await expect(betLabel).toBeVisible();
+                });
 
                 await expect(deal).toBeEnabled({ timeout: 15000 });
                 const beforeRepeat = await readSnapshot();
@@ -242,11 +348,49 @@ for (const scenario of [
                 expect(Number(repeatedHand.credits.reserved_stake)).toBe(0);
                 expect(Number(repeatedHand.credits.machine_credits)).toBe(Number(beforeRepeat.credits.machine_credits) - 10000);
                 expect(Number(repeatedHand.credits.stake)).toBe(10000);
-                await expect(deal).toBeEnabled({ timeout: 15000 });
+
+                await test.step('recovers a committed protected collection by replaying the same command', async () => {
+                    await drawAndSwitchToProtection();
+                    const before = await readSnapshot();
+                    expect(before.double_up.is_lucky5_active).toBe(true);
+                    let original;
+                    const dropProtectedCollection = async route => {
+                        const command = route.request().postDataJSON();
+                        if (command.command_type !== 'take_score' || original) return route.continue();
+                        const committed = (await (await route.fetch()).json()).data;
+                        expect(committed.status).toBe('accepted');
+                        expect(committed.snapshot.game_state).toBe('idle');
+                        original = { command, receipt: committed };
+                        await route.abort('failed');
+                    };
+                    const finishReplay = Promise.withResolvers();
+                    const holdReplaySnapshot = async route => {
+                        await finishReplay.promise;
+                        await route.continue();
+                    };
+                    await page.route(commandPath, dropProtectedCollection);
+                    await page.route(snapshotPath, holdReplaySnapshot);
+                    try {
+                        const replayed = commandResponse('take_score');
+                        await score.click();
+                        const response = await replayed;
+                        const replay = (await response.json()).data;
+                        expect(response.request().postDataJSON()).toEqual(original.command);
+                        expect(replay.status).toBe('duplicate');
+                        expect(replay.action_result).toEqual(original.receipt.action_result);
+                        await checkSettlement(before, replay.snapshot);
+                    } finally {
+                        finishReplay.resolve();
+                        await page.unroute(snapshotPath, holdReplaySnapshot);
+                        await page.unroute(commandPath, dropProtectedCollection);
+                    }
+                    await page.reload();
+                    await expect(page.locator('#game-screen.active')).toBeVisible();
+                    await checkSettlement(before, await readSnapshot());
+                });
 
                 await page.locator('#btn-menu').click();
                 await page.locator('#game-back-lobby').click();
-                await page.locator('#admin-modal-btn-confirm').click();
                 await expect(page.locator('#lobby-screen.active')).toBeVisible();
             }
             expect(pageErrors).toEqual([]);

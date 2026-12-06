@@ -857,7 +857,7 @@ async function submitCabinetCommand(commandType, payload, retryOnStale = false, 
         if (!result.accepted) throw Object.assign(new Error(cabinetCommandFailureMessage({ data: result }, commandType + ' rejected')), { definitive: true, data: result });
         if (!includeResult) return result.snapshot;
         _noteAppliedStateVersion(result);
-        return result.actionResult ?? result.action_result;
+        return result;
     } catch (error) {
         // A lost response is NOT a rejection: never cancel/refund or mint another ID.
         const rejection = error.data;
@@ -884,18 +884,22 @@ async function submitCabinetCommand(commandType, payload, retryOnStale = false, 
     if (retryStale) return submitCabinetCommand(commandType, payload, false, includeResult);
 }
 
-async function playCabinetAction(commandType, payload) {
-    const result = await submitCabinetCommand(commandType, payload, false, true);
+async function playCabinetAction(commandType, payload, includeSnapshot = false) {
+    const receipt = await submitCabinetCommand(commandType, payload, false, true);
+    const result = receipt.actionResult ?? receipt.action_result;
     if (!result) throw new Error('COMMAND RESULT MISSING — SYNCING CABINET');
-    return result;
+    return includeSnapshot ? { result, snapshot: receipt.snapshot } : result;
 }
 
 async function recoverPendingCabinetCommand() {
     const stored = sessionStorage.getItem(pendingCommandStorageKey());
     const pending = _pendingCabinetCommand || (stored ? JSON.parse(stored) : null);
     if (pending) {
-        try { await submitCabinetCommand(pending.command_type, pending.payload); }
-        catch (error) { if (_pendingCabinetCommand) throw error; }
+        try { return await submitCabinetCommand(pending.command_type, pending.payload); }
+        catch (error) {
+            if (_pendingCabinetCommand) throw error;
+            return error.data?.snapshot;
+        }
     }
 }
 
@@ -2843,7 +2847,7 @@ function stopShuffle() {
 }
 
 async function startDoubleUpFlow() {
-    if (_actionLock || jackpotDrainActive) return;
+    if (_actionLock || jackpotDrainActive || takeScoreAnimating) return;
     if (gameState !== 'win') return;
     if (!roundDoubleUpAvailable || winAmount <= 0) {
         showWinActionMessage();
@@ -3381,38 +3385,34 @@ async function mainTakeScore() {
     takeScoreAnimating = true;
     if (window.CabinetState) CabinetState.setPresentationLocked(true);
     playPress();
-    stopShuffle();
     const collectHandRank = gameState === 'doubleup'
         ? (duHighlightHandRank || currentHandRank)
         : currentHandRank;
-    hideDuInfo();
-    duSessionStarted = false;
-    roundDoubleUpAvailable = false;
-    takeHalfUsedThisRound = false;
-    resetDoubleUpPanelState();
-    clearLucky5Effects();
 
-    winAmount = 0;
-
-    gameState = 'idle';
-    updatePaytable();
-    updateBonusBar(null);
-    updateWinAmountDisplay(0);
-    updateWinIndicator(0);
-    setButtonStates();
-    showIdleTitle();
-    updateIdleOverlayVisibility();
-
-    let machineClosed = false;
     try {
-        const result = await playCabinetAction('take_score', { round_id: roundId });
-        const cashoutAmount = result.currentAmount;
+        const { result, snapshot } = await playCabinetAction('take_score', { round_id: roundId }, true);
+        // Apply the settled snapshot after the credit drain has finished.
+        receiveCabinetSnapshot(snapshot);
+        stopShuffle();
+        hideDuInfo();
+        duSessionStarted = false;
+        roundDoubleUpAvailable = false;
+        takeHalfUsedThisRound = false;
+        resetDoubleUpPanelState();
+        clearLucky5Effects();
+        winAmount = 0;
+        gameState = 'idle';
+        updatePaytable();
+        updateBonusBar(null);
+        updateWinAmountDisplay(0);
+        updateWinIndicator(0);
+        showIdleTitle();
+        updateIdleOverlayVisibility();
 
-        await animateDrainToCredits(cashoutAmount, balance, collectHandRank);
+        await animateDrainToCredits(result.currentAmount, balance, collectHandRank);
         syncMachineCreditsFromResponse(result);
 
         if (result.status === 'MachineClosed') {
-            machineClosed = true;
             showMessage(getMachineCloseMessage('cashing-out'), 'win');
             try {
                 await cashOutMachine();
@@ -3424,19 +3424,17 @@ async function mainTakeScore() {
         }
     } catch (e) {
         showMessage(e.message, 'lose');
-        try { await fetchAndRestoreFromSnapshot(); } catch (recoveryError) {
+        try {
+            const snapshot = e.data?.snapshot ?? await recoverPendingCabinetCommand() ?? await fetchCabinetSnapshot();
+            receiveCabinetSnapshot(snapshot);
+        } catch (recoveryError) {
             showMessage(recoveryError.message, 'lose');
         }
-        return;
     } finally {
         takeScoreAnimating = false;
         if (window.CabinetState) CabinetState.setPresentationLocked(false);
         _flushDeferredServerSnapshot();
-    }
-
-    if (!machineClosed) {
-        await fetchMachineSession();
-        refreshIdleMachineState();
+        setButtonStates();
     }
 }
 
