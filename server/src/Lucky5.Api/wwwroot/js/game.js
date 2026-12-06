@@ -680,7 +680,7 @@ function resetGameRuntimeState({ clearSelection = false } = {}) {
     roundDoubleUpAvailable = false;
     takeHalfUsedThisRound = false;
     takeScoreAnimating = false;
-    window.takeScoreRecovery?.abort();
+    window.takeScoreRecovery?.controller.abort();
     window.takeScoreRecovery = null;
     currentHandRank = null;
     holdIndexes.clear();
@@ -901,6 +901,7 @@ async function playCabinetAction(commandType, payload, includeSnapshot = false) 
 }
 
 async function recoverPendingCabinetCommand(signal) {
+    if (!signal && window.takeScoreRecovery) return window.takeScoreRecovery.replay;
     const stored = sessionStorage.getItem(pendingCommandStorageKey());
     const pending = _pendingCabinetCommand || (stored ? JSON.parse(stored) : null);
     if (pending) {
@@ -3384,20 +3385,22 @@ function animateDrainToCredits(amount, startBalance, handRank = null) {
 }
 
 async function syncAfterTakeScore(recovery) {
-    if (window.takeScoreRecovery !== recovery) return;
+    const { signal } = recovery.controller;
+    if (signal.aborted || window.takeScoreRecovery !== recovery) return;
     try {
-        const signal = AbortSignal.any([recovery.signal, AbortSignal.timeout(10000)]);
-        await recoverPendingCabinetCommand(signal);
-        if (window.takeScoreRecovery !== recovery) return;
-        const snapshot = await fetchCabinetSnapshot(signal);
-        if (window.takeScoreRecovery !== recovery) return;
+        const attemptSignal = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
+        recovery.replay = recoverPendingCabinetCommand(attemptSignal);
+        await recovery.replay;
+        if (signal.aborted) return;
+        const snapshot = await fetchCabinetSnapshot(attemptSignal);
+        if (signal.aborted) return;
         if (receiveCabinetSnapshot(snapshot)) {
             window.takeScoreRecovery = null;
             setButtonStates();
             return;
         }
     } catch (error) {
-        if (window.takeScoreRecovery !== recovery) return;
+        if (signal.aborted) return;
         console.warn('TAKE SCORE sync failed:', error.message);
     }
     showMessage('SYNCING CABINET...');
@@ -3451,7 +3454,7 @@ async function mainTakeScore() {
             showMessage(e.message, 'lose');
             receiveCabinetSnapshot(e.data.snapshot);
         } else {
-            window.takeScoreRecovery = new AbortController();
+            window.takeScoreRecovery = { controller: new AbortController(), replay: null };
         }
     } finally {
         takeScoreAnimating = false;
@@ -3786,10 +3789,17 @@ async function joinMachineAsSpectator(id) {
 }
 
 async function leaveMachine(id) {
-    await recoverPendingCabinetCommand();
-    await fetchAndRestoreFromSnapshot();
-    if (gameState === 'idle' && reservationId) {
-        await submitCabinetCommand('cancel_stake', { reservation_id: reservationId });
+    const recovery = window.takeScoreRecovery;
+    if (recovery) {
+        // Let the outgoing replay finish its local bookkeeping before changing machines.
+        // An aborted replay leaves its unconfirmed command stored for the next visit.
+        recovery.controller.abort();
+        await recovery.replay?.catch(() => {});
+    } else {
+        await fetchAndRestoreFromSnapshot();
+        if (gameState === 'idle' && reservationId) {
+            await submitCabinetCommand('cancel_stake', { reservation_id: reservationId });
+        }
     }
     if (!isHubConnected()) return;
     try {

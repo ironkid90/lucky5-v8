@@ -22,7 +22,10 @@ for (const scenario of [
                 await page.routeWebSocket(/\/CarrePokerGameHub(?:\?|$)/i, socket => {
                     const server = socket.connectToServer();
                     server.onMessage(message => {
-                        if (!missRealtimeUpdates) socket.send(message);
+                        if (!missRealtimeUpdates || typeof message !== 'string') return socket.send(message);
+                        // Hold server notifications and let hub calls such as LeaveMachine complete.
+                        const delivered = message.split('\x1e').filter(frame => !/"type"\s*:\s*1[,}]/.test(frame)).join('\x1e');
+                        if (delivered) socket.send(delivered);
                     });
                 });
             }
@@ -32,9 +35,12 @@ for (const scenario of [
             await page.locator('#auth-password').fill('password');
             await page.locator('#auth-submit').click();
             await expect(page.locator('#lobby-screen.active')).toBeVisible();
-            await page.locator('.lobby-machine-card')
-                .filter({ has: page.getByText('CAB #' + scenario.machine, { exact: true }) }).click();
-            await expect(page.locator('#game-screen.active')).toBeVisible();
+            const openMachine = async machine => {
+                await page.locator('.lobby-machine-card')
+                    .filter({ has: page.getByText('CAB #' + machine, { exact: true }) }).click();
+                await expect(page.locator('#game-screen.active')).toBeVisible();
+            };
+            await openMachine(scenario.machine);
 
             const paytable = page.locator('#paytable');
             const status = paytable.getByRole('status');
@@ -52,20 +58,23 @@ for (const scenario of [
             await expect(betLabel).toHaveCSS('font-family', /IBM Plex Mono/);
             await expect(page.getByRole('button', { name: 'Menu', exact: true })).toBeVisible();
 
-            const readSnapshot = async () => page.evaluate(async machine => {
-                const response = await fetch('/api/Game/machine/' + machine + '/cabinet-snapshot', {
+            const readSnapshot = async (machine = scenario.machine) => page.evaluate(async id => {
+                const response = await fetch('/api/Game/machine/' + id + '/cabinet-snapshot', {
                     headers: { Authorization: 'Bearer ' + sessionStorage.getItem('lucky5_token') }
                 });
                 if (!response.ok) throw new Error('Snapshot HTTP ' + response.status);
                 return (await response.json()).data;
-            }, scenario.machine);
+            }, machine);
             const opening = await readSnapshot();
             expect(Number(opening.credits.machine_credits)).toBe(0);
-            await page.locator('#btn-menu').click();
-            await page.locator('#btn-cash-in').click();
-            await page.locator('#admin-modal-inputs input').fill(String(scenario.funding));
-            await page.locator('#admin-modal-btn-confirm').click();
-            await expect.poll(async () => Number((await readSnapshot()).credits.machine_credits)).toBe(scenario.funding);
+            const fundMachine = async (machine = scenario.machine, amount = scenario.funding) => {
+                await page.locator('#btn-menu').click();
+                await page.locator('#btn-cash-in').click();
+                await page.locator('#admin-modal-inputs input').fill(String(amount));
+                await page.locator('#admin-modal-btn-confirm').click();
+                await expect.poll(async () => Number((await readSnapshot(machine)).credits.machine_credits)).toBe(amount);
+            };
+            await fundMachine();
             expect(Number((await readSnapshot()).credits.wallet_balance)).toBe(Number(opening.credits.wallet_balance) - scenario.funding);
 
             const deal = page.locator('#btn-deal');
@@ -132,6 +141,17 @@ for (const scenario of [
             expect(result.chargedDrawAnte).toBe(ante);
             expect(result.cards).toHaveLength(5);
             expect(result.machineCreditsAfterRound).toBe(remainder - ante);
+
+            if (!scenario.deterministicWin && process.env.LUCKY5_BROWSER_FIXTURE === '1') {
+                // Release the shared fixture seat for the later cabinet-switch check.
+                await page.locator('#btn-menu').click();
+                await page.locator('#game-back-lobby').click();
+                const confirm = page.locator('#admin-modal-btn-confirm');
+                const lobby = page.locator('#lobby-screen.active');
+                await expect(lobby.or(confirm.filter({ visible: true }))).toBeVisible();
+                if (await confirm.isVisible()) await confirm.click();
+                await expect(lobby).toBeVisible();
+            }
 
             if (scenario.deterministicWin) {
                 expect(result.winAmount).toBe(scenario.stake * 5);
@@ -443,6 +463,124 @@ for (const scenario of [
                 const reloaded = await readSnapshot();
                 expect(Number(reloaded.credits.machine_credits)).toBe(0);
                 expect(reloaded.double_up?.is_lucky5_active).not.toBe(true);
+
+                const startProtectedRound = async () => {
+                    await openMachine(scenario.machine);
+                    await expect(bet).toBeEnabled();
+                    await fundMachine();
+                    await bet.click();
+                    await expect(deal).toBeEnabled({ timeout: 15000 });
+                    await deal.click();
+                    await expect.poll(async () => (await readSnapshot()).game_state).toBe('hold');
+                    await drawAndSwitchToProtection();
+                    return readSnapshot();
+                };
+                const leaveProtectedCabinet = async () => {
+                    await page.locator('#btn-menu').click();
+                    await page.locator('#game-back-lobby').click();
+                    await page.locator('#admin-modal-btn-confirm').click();
+                };
+
+                for (const stage of ['snapshot', 'second replay']) {
+                    await test.step(`returns to the lobby during the deferred ${stage}`, async () => {
+                        const duringReplay = stage === 'second replay';
+                        const before = await startProtectedRound();
+                        const release = Promise.withResolvers();
+                        const requests = [];
+                        let receipt;
+                        let heldRequest;
+                        const hold = async route => {
+                            heldRequest = route.request();
+                            await release.promise;
+                            if (!heldRequest.failure()) await route.continue();
+                        };
+                        const holdSnapshot = route => heldRequest ? route.continue() : hold(route);
+                        const interceptScore = async route => {
+                            const command = route.request().postDataJSON();
+                            if (command.command_type !== 'take_score') return route.continue();
+                            requests.push(command);
+                            if (requests.length === 1) {
+                                missRealtimeUpdates = true;
+                                receipt = (await (await route.fetch()).json()).data;
+                                expect(receipt.status).toBe('accepted');
+                                if (!duringReplay) await page.route(snapshotPath, holdSnapshot);
+                                return route.abort('failed');
+                            }
+                            if (duringReplay) {
+                                if (requests.length === 2) return route.abort('failed');
+                                if (requests.length === 3) return hold(route);
+                            }
+                            return route.continue();
+                        };
+                        const pending = () => page.evaluate(key => JSON.parse(sessionStorage.getItem(key)), `lucky5_command:tester:${scenario.machine}`);
+                        await page.route(commandPath, interceptScore);
+                        try {
+                            await score.click();
+                            await expect.poll(() => Boolean(heldRequest), { timeout: 15000 }).toBe(true);
+                            await expect(score).toBeDisabled();
+                            await expect(deal).toBeDisabled();
+                            await expect(bet).toBeDisabled();
+                            const expectedPending = duringReplay ? requests[0] : null;
+                            expect(requests).toEqual(Array(duringReplay ? 3 : 2).fill(requests[0]));
+                            expect(await pending()).toEqual(expectedPending);
+
+                            await leaveProtectedCabinet();
+                            await expect.poll(async () => ({
+                                lobbyVisible: await page.locator('#lobby-screen.active').isVisible(),
+                                pageErrors
+                            })).toEqual({ lobbyVisible: true, pageErrors: [] });
+                            await expect.poll(() => heldRequest.failure()?.errorText).toBeTruthy();
+                            expect(await pending()).toEqual(expectedPending);
+                            missRealtimeUpdates = false;
+
+                            // Keep the old route held while a different cabinet loads its own state.
+                            await openMachine(1);
+                            const next = await readSnapshot(1);
+                            expect(next.game_state).toBe('idle');
+                            expect(Number(next.credits.machine_credits)).toBe(0);
+                            await expect(credits).toHaveText('0');
+                            await expect(status).toBeEmpty();
+                            await expect(deal).toBeDisabled();
+                            await expect(bet).toBeEnabled();
+                            expect(await page.evaluate(() => sessionStorage.getItem('lucky5_machineId'))).toBe('1');
+                            if (duringReplay) {
+                                await fundMachine(1, 2500);
+                                const reservedNext = commandResponse('reserve_stake');
+                                await bet.click();
+                                const response = await reservedNext;
+                                expect(response.request().postDataJSON().machine_id).toBe(1);
+                                expect((await response.json()).data.accepted).toBe(true);
+                                await expect(deal).toBeEnabled();
+                            }
+                            expect(await pending()).toEqual(expectedPending);
+                        } finally {
+                            release.resolve();
+                            missRealtimeUpdates = false;
+                            await page.unroute(snapshotPath, holdSnapshot);
+                            await page.unroute(commandPath, interceptScore);
+                        }
+
+                        await page.locator('#btn-menu').click();
+                        await page.locator('#game-back-lobby').click();
+                        await expect(page.locator('#lobby-screen.active')).toBeVisible();
+                        if (duringReplay) {
+                            const replayed = commandResponse('take_score');
+                            await openMachine(scenario.machine);
+                            const replay = await replayed;
+                            expect(replay.request().postDataJSON()).toEqual(requests[0]);
+                            expect((await replay.json()).data.status).toBe('duplicate');
+                            await expect.poll(pending).toBeNull();
+                            await expect(credits).toHaveText('0');
+                            await expect(status).toBeEmpty();
+                            await expect(deal).toBeDisabled();
+                            await expect(bet).toBeEnabled();
+                        }
+                        await checkSettlement(before, receipt.snapshot);
+                        const left = await readSnapshot();
+                        expect(Number(left.credits.machine_credits)).toBe(0);
+                        expect(Number(left.credits.pending_win_amount)).toBe(0);
+                    });
+                }
             }
             expect(pageErrors).toEqual([]);
         });
