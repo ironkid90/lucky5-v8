@@ -54,6 +54,12 @@ The import accepts a version 2 application snapshot into an empty database. It c
 
 Start an investigation with the command ID, state version, machine and round. With a configured OpenTelemetry metrics endpoint, the `Lucky5.Cabinet` meter exports command counts and duration. Admins can review completed hand replay at `GET /api/Admin/rounds/{roundId}/replay`, audit at `GET /api/Admin/audit` or `/api/Admin/audit.csv`, and agent period totals at `GET /api/Agent/{agentId}/credits/reconciliation`. Audit pagination uses `beforeSequence`. Reconciliation dates use an inclusive start and exclusive end in UTC. Operators can filter and export audit rows from the standalone overview screen. The agent page filters receipts by request or player, exports the scoped statement, and reconciles one pool through its immutable receipts. The user details show the actor and previous and new agent for each recorded assignment.
 
+### Machine credit reconciliation
+
+Open a player in the standalone admin Users page or request `GET /api/Admin/users/{userId}/detail` as an administrator. The all-history machine credit report totals recorded cash-ins, cash-outs, DEAL wagers, DRAW antes, and settled awards. It compares the expected credits against available machine credits plus reserved stake across the player's machines. Outstanding awards are shown separately until settlement. Take-half applies only the already credited amount to the expected balance.
+
+A positive difference means live credits plus reservations exceed the recorded total. A negative difference means the live total is lower. Check imported opening balances, resets and ledger coverage before attributing a difference to a particular round. The projection reads existing records and is suitable for diagnosis. A later journal milestone still needs explicit opening postings, per-machine attribution, reservation transitions, progressive sources, and period statements. [Admin projection](../server/src/Lucky5.Infrastructure/Services/AdminService.cs) · [Two-process test](../tests/integration/lucky5-cluster.mjs)
+
 ## Balance comparison
 
 The [CSV](lucky5-lebanese-balance-comparison.csv) records 135,000 hands across five seeds, three stakes, two close policies and three double-up strategies. Reproduce it with `dotnet run --project server/src/Lucky5.Simulation -- --compare-service 1500`. The comparison runs production deal, draw, double-up and settlement code. Measured RTP is the mean of the five seed-level paid-to-wagered ratios. The 95% half-width shows the observed uncertainty across seeds. Double-up delta includes net gains or losses after the original award. Every batch reconciled and ended with zero outstanding awards.
@@ -71,5 +77,5 @@ The sample exercised two closes under the tiered limits and none under 40M. Prog
 - Measure longer samples with dedicated close and jackpot fixtures, compare the operator results, and select the production rules. The current round pins the variant, rule version and close threshold.
 - Sign off on physical Android Chrome or an accelerated emulator. The reported mobile run used a Pixel 7 touch profile in Chromium.
 - Rehearse import and rollback with authorized deployment data and run a single-cabinet canary.
-- Extend the period reconciliation from the operator pool to a unified journal covering wallet, machine, reservations, progressive pools and game settlement.
+- Extend the admin's all-history machine balance check into a unified period journal. Capture attributable openings and movements across wallet, machine, reservations, progressive pools and game settlement.
 - Keep Wild Witch behind its own validation and rollout gate.

@@ -138,6 +138,8 @@ Trace a user action to its receipt, round, postings and notification. Record pha
 
 **Gate:** Fund an agent with 10,000, transfer 3,000 to their player, collect 500. Expect 7,500 in pool and 2,500 in wallet with paired postings. A different agent cannot read or act on this player's private records. Retrying, reversing or restarting must produce an explainable statement.
 
+The first journal milestone adds an admin reconciliation baseline on the player detail screen. It uses recorded cash-ins, cash-outs, wagers, antes and settlements to explain the player's current available and reserved machine credits. The next journal step is to record explicit opening amounts and attributable account pairs for each movement, then build period statements from those postings. [Machine credit reconciliation](ONLINE_GAME_VERIFICATION.md#machine-credit-reconciliation)
+
 ## 8. Evaluate policy and release the Lebanese cabinet
 
 1. Have the simulator use the production wager, last-hand ante, hand classification, DU settlement and pool accounting. Compare current tiered close limits with the historical 40M profile on the same seeds and strategies. Report amounts wagered and paid, base/DU/jackpot contributions, pending liabilities, close frequency, variance, session lengths and confidence intervals across independent runs. Reconcile simulator postings before proposing production values.

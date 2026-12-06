@@ -25,17 +25,15 @@
 
 - 2.5:3.5 aspect ratio, pure white background, 1px solid black border, border-radius: 0
 - DOM-based card faces (`.card-front .card-corner .card-suit-large`) — no PNG card assets
-- `.du-card-slot` sizing: `flex: 0 0 16%`, card frames use `aspect-ratio: 313/528`
+- Double-up uses a five-column grid. Card frames use `aspect-ratio: 313/528` and are capped by the playfield height.
 - Font sizing: `clamp()` in DU mode, `cqh` units for main hand (game-screen container query context)
 - `.active-win-row`: solid white bg (#ffffff) + black text, no cyan glow or text-shadow
 
 ## VSYNC-Locked Timing (60Hz Cabinet Clock)
 
-- **One global stagger**: `staggerFrames: 11` (or `12` in wildwitch) drives ALL card reveals (deal, draw/redeal, DU). Deal and redeal (draw) timings are strictly equal and identical (`staggerFrames`, `dealBaseFrames: 5`, `dealDurationFrames: 11`).
-- All card animation uses `CabinetClock.delayTicks()` — zero ms→frame conversion jitter
-- Config: `game-config.js` → frame values (`staggerFrames: 11`, `dealBaseFrames: 5`, `dealDurationFrames: 11`, `drawStaggerFrames: 11`, `drawRevealStartFrames: 5`)
-- Legacy ms aliases via computed getters for backward compat with game.js fallback paths
-- Total deal / full redeal: ~900ms (5 cards), animation: cards appear in-place with scale-pop "thump" effect (`.card-deal-thump` / `v8-card-thump-in` keyframe: scale 0.65→1.08→0.94→1.02→1.0). No off-screen slide or drop-from-above. Draw replacement: `.card-draw-thump` / `v8-card-draw-thump` keyframe (scale 0.55→1.10→0.92→1.03→1.0), only non-held cards animate. Old `deal-in`/`slide-in` classes (translateY(-100%) drop) removed.
+- Deal and full draw start after 5 ticks, reveal a card every 12 ticks, and settle after 11 more ticks. Five reveals take about 1.07 seconds. Held cards stay in place during DRAW.
+- `game-config.js` owns frame counts and legacy millisecond aliases. `CabinetClock.delayTicks()` schedules the reveals. The final display layer applies the shared in-place `cabinet-card-settle` animation.
+- BET reserves once, then shows at most 12 meter steps with 3 ticks between them. The saved wager and available credits come from the accepted response.
 
 ## Button System
 
@@ -54,7 +52,7 @@
 - All timing via `CabinetClock.delayTicks()` with frame counts from `_config`
 - The double-up reel uses `shuffleCycleTicks: 12` and `shuffleFlipTicks: 2` from `game-config.js`. The 12-tick cadence matches deal and draw. BIG and SMALL stop the reel before the server returns the challenger.
 - The final display layer shares the settle animation across deal, draw and challenger reveals. The stage passes the duration in cabinet ticks. Reduced motion keeps the waiting card stationary and hides the screen flash.
-- `last_played_stake` is the played amount shown at idle. `repeat_stake` is the exact amount DEAL can charge now without a reservation. BET starts a new selection rather than repeating.
+- `last_played_stake` is the played amount shown at idle. `repeat_stake` is the exact amount DEAL can charge now without a reservation. BET begins a new selection at the allowed minimum.
 - The red Lucky5 status follows the confirmed protection flag. The screen flash and card outlines run independently on the cabinet clock.
 
 ## Key Files

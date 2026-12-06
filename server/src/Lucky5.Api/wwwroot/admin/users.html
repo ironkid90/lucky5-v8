@@ -358,6 +358,29 @@
                 return Number(value).toLocaleString(undefined, { style: 'currency', currency: 'USD' });
             }
 
+            function renderMachineCreditReconciliation(report) {
+                if (!report) return '';
+                var formatCredits = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+                var rows = [
+                    ['Recorded cash in', report.cashIn],
+                    ['Recorded cash out', report.cashOut],
+                    ['DEAL wagers', report.dealWagers],
+                    ['DRAW antes', report.drawAntes],
+                    ['Settled awards', report.settledAwards],
+                    ['Expected machine credits', report.expectedCredits],
+                    ['Available machine credits', report.availableCredits],
+                    ['Reserved stake', report.reservedStake],
+                    ['Pending awards', report.pendingAwards],
+                    ['Difference (actual minus expected)', report.difference]
+                ];
+                return '<section aria-labelledby="admin-machine-credit-heading">' +
+                    '<h3 id="admin-machine-credit-heading">Machine credit reconciliation</h3>' +
+                    '<p class="admin-text-muted">All recorded machine activity for this player. Pending awards are tracked separately.</p>' +
+                    '<table class="admin-table"><tbody>' + rows.map(function ([label, amount]) {
+                        return '<tr><th scope="row">' + label + '</th><td>' + formatCredits.format(amount) + '</td></tr>';
+                    }).join('') + '</tbody></table></section>';
+            }
+
             function roleBadgeClass(role) {
                 if (!role) return '';
                 if (role === 'admin') return 'admin-badge-danger';
@@ -634,6 +657,7 @@
                             '<button class="admin-btn admin-btn-sm" data-action="force-end" data-user-id="' + user.userId + '" data-machine-id="' + escapeHtml(String(defaultMachineId)) + '" type="button">Force End Session</button>' +
                             '</div>' +
                             assignmentHistory +
+                            renderMachineCreditReconciliation(detail.machineCreditReconciliation) +
                             sessionsHtml +
                             roundsHtml +
                             ledgerHtml;

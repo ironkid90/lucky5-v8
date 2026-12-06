@@ -121,7 +121,22 @@ public sealed record AdminUserDetailDto(
     int TotalWins,
     IReadOnlyList<WalletLedgerEntryDto> RecentLedger,
     IReadOnlyList<AdminUserSessionDto> Sessions,
-    IReadOnlyList<AdminActiveRoundDto> ActiveRounds);
+    IReadOnlyList<AdminActiveRoundDto> ActiveRounds,
+    AdminMachineCreditReconciliationDto MachineCreditReconciliation);
+
+public sealed record AdminMachineCreditReconciliationDto(
+    decimal CashIn,
+    decimal CashOut,
+    decimal DealWagers,
+    decimal DrawAntes,
+    decimal SettledAwards,
+    decimal AvailableCredits,
+    decimal ReservedStake,
+    decimal PendingAwards)
+{
+    public decimal ExpectedCredits => CashIn - CashOut - DealWagers - DrawAntes + SettledAwards;
+    public decimal Difference => AvailableCredits + ReservedStake - ExpectedCredits;
+}
 
 public sealed record AdminMachineDetailDto(
     AdminMachineDto Machine,
