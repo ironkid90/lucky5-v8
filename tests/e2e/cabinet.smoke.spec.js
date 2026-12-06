@@ -17,6 +17,15 @@ for (const scenario of [
             if (scenario.deterministicWin) test.slow();
             const pageErrors = [];
             page.on('pageerror', error => pageErrors.push(error.message));
+            let missRealtimeUpdates = false;
+            if (scenario.deterministicWin) {
+                await page.routeWebSocket(/\/CarrePokerGameHub(?:\?|$)/i, socket => {
+                    const server = socket.connectToServer();
+                    server.onMessage(message => {
+                        if (!missRealtimeUpdates) socket.send(message);
+                    });
+                });
+            }
             await page.goto('/');
             await expect(page).toHaveTitle(/Lucky 5/);
             await page.locator('#auth-username').fill('tester');
@@ -226,7 +235,6 @@ for (const scenario of [
                 const credits = page.locator('#credits span');
                 const checkSettlement = async (before, settled) => {
                     const expectedCredits = Number(before.credits.machine_credits) + Number(before.credits.pending_win_amount);
-                    await expect(status).toBeEmpty();
                     expect(settled.game_state).toBe('idle');
                     expect(Number(settled.credits.machine_credits)).toBe(expectedCredits);
                     expect(Number(settled.credits.pending_win_amount)).toBe(0);
@@ -242,8 +250,6 @@ for (const scenario of [
                     expect(entries).toEqual([expect.objectContaining({
                         amount: Number(before.credits.pending_win_amount), balanceAfter: expectedCredits
                     })]);
-                    await expect(credits).toHaveText(expectedCredits.toLocaleString('en-US'));
-                    await expect(deal).toBeEnabled({ timeout: 15000 });
                 };
 
                 let rejectedCommand;
@@ -320,6 +326,9 @@ for (const scenario of [
                     expect(receipt.status).toBe('accepted');
                     expect(receipt.action_result.roundId).toBe(protectedBefore.double_up.round_id);
                     await checkSettlement(protectedBefore, receipt.snapshot);
+                    await expect(status).toBeEmpty();
+                    await expect(credits).toHaveText(Number(receipt.snapshot.credits.machine_credits).toLocaleString('en-US'));
+                    await expect(deal).toBeEnabled({ timeout: 15000 });
                     await expect(betLabel).toBeVisible();
                 });
 
@@ -349,27 +358,50 @@ for (const scenario of [
                 expect(Number(repeatedHand.credits.machine_credits)).toBe(Number(beforeRepeat.credits.machine_credits) - 10000);
                 expect(Number(repeatedHand.credits.stake)).toBe(10000);
 
-                await test.step('recovers a committed protected collection by replaying the same command', async () => {
+                await test.step('replays the collection receipt and reconciles a later cash-out after a failed sync', async () => {
                     await drawAndSwitchToProtection();
                     const before = await readSnapshot();
                     expect(before.double_up.is_lucky5_active).toBe(true);
                     let original;
+                    let latest;
+                    const scoreRequests = [];
                     const dropProtectedCollection = async route => {
                         const command = route.request().postDataJSON();
-                        if (command.command_type !== 'take_score' || original) return route.continue();
+                        if (command.command_type !== 'take_score') return route.continue();
+                        scoreRequests.push(command);
+                        if (original) return route.continue();
+                        missRealtimeUpdates = true;
                         const committed = (await (await route.fetch()).json()).data;
                         expect(committed.status).toBe('accepted');
                         expect(committed.snapshot.game_state).toBe('idle');
                         original = { command, receipt: committed };
+                        const cashOutId = crypto.randomUUID();
+                        const cashOut = (await (await route.fetch({ postData: {
+                            ...command,
+                            command_type: 'cash_out',
+                            command_id: cashOutId,
+                            idempotency_key: cashOutId,
+                            expected_state_version: committed.snapshot.state_version,
+                            client_sequence_number: committed.snapshot.sequence_number + 1,
+                            payload: {}
+                        } })).json()).data;
+                        expect(cashOut.status).toBe('accepted');
+                        latest = cashOut.snapshot;
+                        expect(latest.state_version).toBeGreaterThan(committed.snapshot.state_version);
+                        expect(Number(latest.credits.machine_credits)).toBe(0);
+                        expect(Number(latest.credits.repeat_stake)).toBe(0);
                         await route.abort('failed');
                     };
-                    const finishReplay = Promise.withResolvers();
-                    const holdReplaySnapshot = async route => {
-                        await finishReplay.promise;
+                    const finishSync = Promise.withResolvers();
+                    let syncRequests = 0;
+                    const controlRecoverySnapshot = async route => {
+                        syncRequests++;
+                        if (syncRequests === 1) return route.abort('failed');
+                        await finishSync.promise;
                         await route.continue();
                     };
                     await page.route(commandPath, dropProtectedCollection);
-                    await page.route(snapshotPath, holdReplaySnapshot);
+                    await page.route(snapshotPath, controlRecoverySnapshot);
                     try {
                         const replayed = commandResponse('take_score');
                         await score.click();
@@ -378,20 +410,39 @@ for (const scenario of [
                         expect(response.request().postDataJSON()).toEqual(original.command);
                         expect(replay.status).toBe('duplicate');
                         expect(replay.action_result).toEqual(original.receipt.action_result);
+                        expect(replay.snapshot.state_version).toBeLessThan(latest.state_version);
                         await checkSettlement(before, replay.snapshot);
+                        await expect.soft.poll(() => syncRequests, { message: 'retry the failed authoritative GET' })
+                            .toBe(2);
+                        await expect.soft(deal, 'repeat DEAL is blocked while the fresh GET is pending').toBeDisabled();
+                        await expect.soft(bet, 'BET is blocked while the fresh GET is pending').toBeDisabled();
+                        await expect(score).toBeDisabled();
+                        await expect(credits).toHaveText(Number(before.credits.machine_credits).toLocaleString('en-US'));
+                        expect(scoreRequests).toEqual([original.command, original.command]);
                     } finally {
-                        finishReplay.resolve();
-                        await page.unroute(snapshotPath, holdReplaySnapshot);
+                        finishSync.resolve();
+                        await page.unroute(snapshotPath, controlRecoverySnapshot);
                         await page.unroute(commandPath, dropProtectedCollection);
+                        missRealtimeUpdates = false;
                     }
-                    await page.reload();
-                    await expect(page.locator('#game-screen.active')).toBeVisible();
-                    await checkSettlement(before, await readSnapshot());
+                    await expect(credits).toHaveText('0');
+                    await expect(status).toBeEmpty();
+                    await expect(deal).toBeDisabled();
+                    await expect(score).toBeDisabled();
+                    await expect(bet).toBeEnabled();
+                    const settled = await readSnapshot();
+                    expect(settled.state_version).toBe(latest.state_version);
+                    expect(Number(settled.credits.pending_win_amount)).toBe(0);
                 });
 
                 await page.locator('#btn-menu').click();
                 await page.locator('#game-back-lobby').click();
                 await expect(page.locator('#lobby-screen.active')).toBeVisible();
+                await page.reload();
+                await expect(page.locator('#lobby-screen.active')).toBeVisible();
+                const reloaded = await readSnapshot();
+                expect(Number(reloaded.credits.machine_credits)).toBe(0);
+                expect(reloaded.double_up?.is_lucky5_active).not.toBe(true);
             }
             expect(pageErrors).toEqual([]);
         });
