@@ -114,6 +114,7 @@ let roundDoubleUpAvailable = false;
 let takeHalfUsedThisRound = false;
 let jackpots = null;
 let takeScoreAnimating = false;
+window.takeScoreRecovery = null;
 let handsPlayed = 0;
 let currentHandRank = null;
 let jackpotRank = 14;
@@ -392,10 +393,11 @@ const transportClient = typeof Lucky5ApiClient !== 'undefined'
     ? new Lucky5ApiClient.ApiClient({ baseUrl: API, tokenProvider: () => token })
     : null;
 
-async function apiCall(method, path, body) {
-    if (transportClient) return transportClient.request(method, path, body);
+async function apiCall(method, path, body, signal) {
+    if (transportClient) return transportClient.request(method, path, body, { signal });
     const opts = {
         method,
+        signal,
         headers: { 'Content-Type': 'application/json' }
     };
     if (token) opts.headers['Authorization'] = `Bearer ${token}`;
@@ -678,6 +680,8 @@ function resetGameRuntimeState({ clearSelection = false } = {}) {
     roundDoubleUpAvailable = false;
     takeHalfUsedThisRound = false;
     takeScoreAnimating = false;
+    window.takeScoreRecovery?.controller.abort();
+    window.takeScoreRecovery = null;
     currentHandRank = null;
     holdIndexes.clear();
     cards = [];
@@ -830,13 +834,15 @@ function cabinetCommandFailureMessage(error, fallback) {
     return raw.replace(/_/g, ' ').toUpperCase();
 }
 
-async function submitCabinetCommand(commandType, payload, retryOnStale = false, includeResult = false) {
+async function submitCabinetCommand(commandType, payload, retryOnStale = false, includeResult = false, signal) {
     if (_cabinetCommandBusy) throw new Error('COMMAND IN PROGRESS');
     const stored = sessionStorage.getItem(pendingCommandStorageKey());
     const pending = _pendingCabinetCommand || (stored ? JSON.parse(stored) : null);
+    if (window.takeScoreRecovery && !pending) throw new Error('SYNCING CABINET');
     if (pending && (pending.machine_id !== machineId || pending.command_type !== commandType)) {
         throw new Error('RECOVER PENDING COMMAND BEFORE CONTINUING');
     }
+    const replayingScore = pending?.command_type === 'take_score';
     const id = pending?.command_id || crypto.randomUUID();
     const command = pending || {
         message_type: 'cabinet_command', schema_version: 'cabinet.v1', command_id: id,
@@ -850,20 +856,23 @@ async function submitCabinetCommand(commandType, payload, retryOnStale = false, 
     setButtonStates();
     let retryStale = false;
     try {
-        const result = await apiCall('POST', '/api/Game/cabinet/command', command);
+        const result = await apiCall('POST', '/api/Game/cabinet/command', command, signal);
         if (!result || typeof result.accepted !== 'boolean' || (result.accepted && !result.snapshot)) throw new Error('Incomplete command acknowledgement');
         savePendingCabinetCommand(null);
-        if (result.snapshot && (!includeResult || !result.accepted)) applyCabinetSnapshot(result.snapshot);
+        if (!replayingScore && result.snapshot && (!includeResult || !result.accepted)) applyCabinetSnapshot(result.snapshot);
         if (!result.accepted) throw Object.assign(new Error(cabinetCommandFailureMessage({ data: result }, commandType + ' rejected')), { definitive: true, data: result });
-        if (!includeResult) return result.snapshot;
-        _noteAppliedStateVersion(result);
-        return result.actionResult ?? result.action_result;
+        // TAKE SCORE replays confirm the command and establish a version floor for the next fresh read.
+        if (includeResult || replayingScore) _noteAppliedStateVersion(result);
+        return includeResult ? result : result.snapshot;
     } catch (error) {
         // A lost response is NOT a rejection: never cancel/refund or mint another ID.
         const rejection = error.data;
         if (rejection?.accepted === false || error.definitive) {
             savePendingCabinetCommand(null);
-            if (rejection?.snapshot) applyCabinetSnapshot(rejection.snapshot);
+            if (rejection?.snapshot) {
+                if (replayingScore) _noteAppliedStateVersion(rejection.snapshot);
+                else applyCabinetSnapshot(rejection.snapshot);
+            }
             const status = String(rejection?.status || rejection?.Status || '').toLowerCase();
             if (retryOnStale && status === 'stale_state') {
                 retryStale = true;
@@ -881,20 +890,22 @@ async function submitCabinetCommand(commandType, payload, retryOnStale = false, 
         _cabinetCommandBusy = false;
         setButtonStates();
     }
-    if (retryStale) return submitCabinetCommand(commandType, payload, false, includeResult);
+    if (retryStale) return submitCabinetCommand(commandType, payload, false, includeResult, signal);
 }
 
-async function playCabinetAction(commandType, payload) {
-    const result = await submitCabinetCommand(commandType, payload, false, true);
+async function playCabinetAction(commandType, payload, includeSnapshot = false) {
+    const receipt = await submitCabinetCommand(commandType, payload, false, true);
+    const result = receipt.actionResult ?? receipt.action_result;
     if (!result) throw new Error('COMMAND RESULT MISSING — SYNCING CABINET');
-    return result;
+    return includeSnapshot ? { result, snapshot: receipt.snapshot } : result;
 }
 
-async function recoverPendingCabinetCommand() {
+async function recoverPendingCabinetCommand(signal) {
+    if (!signal && window.takeScoreRecovery) return window.takeScoreRecovery.replay;
     const stored = sessionStorage.getItem(pendingCommandStorageKey());
     const pending = _pendingCabinetCommand || (stored ? JSON.parse(stored) : null);
     if (pending) {
-        try { await submitCabinetCommand(pending.command_type, pending.payload); }
+        try { await submitCabinetCommand(pending.command_type, pending.payload, false, false, signal); }
         catch (error) { if (_pendingCabinetCommand) throw error; }
     }
 }
@@ -1135,12 +1146,12 @@ async function fetchAndRestoreFromSnapshot() {
     return receiveCabinetSnapshot(snapshot);
 }
 
-async function fetchCabinetSnapshot() {
+async function fetchCabinetSnapshot(signal) {
     if (!GAME_CONFIG.features.enableDisplaySnapshot) {
         return null;
     }
 
-    return await apiCall('GET', getMachineCabinetSnapshotPath());
+    return await apiCall('GET', getMachineCabinetSnapshotPath(), undefined, signal);
 }
 
 async function cashInMachine(amount) {
@@ -1943,7 +1954,7 @@ function setButtonStates() {
     const takeScoreBtn = $('#btn-take-score');
     const takeHalfBtn = $('#btn-take-half');
 
-    if (takeScoreAnimating || isSpectatorMode || _cabinetCommandBusy || betRampRunning || _stageAnimations > 0 || _actionLock || jackpotDrainActive) {
+    if (takeScoreAnimating || window.takeScoreRecovery || isSpectatorMode || _cabinetCommandBusy || betRampRunning || _stageAnimations > 0 || _actionLock || jackpotDrainActive) {
         betBtn.disabled = true;
         dealBtn.disabled = true;
         cancelBtn.disabled = true;
@@ -2843,7 +2854,7 @@ function stopShuffle() {
 }
 
 async function startDoubleUpFlow() {
-    if (_actionLock || jackpotDrainActive) return;
+    if (_actionLock || jackpotDrainActive || takeScoreAnimating || window.takeScoreRecovery) return;
     if (gameState !== 'win') return;
     if (!roundDoubleUpAvailable || winAmount <= 0) {
         showWinActionMessage();
@@ -3373,46 +3384,62 @@ function animateDrainToCredits(amount, startBalance, handRank = null) {
     });
 }
 
-/// Reverse drain: siphons displayed WIN amount back to zero.
-/// Base CREDITS meter remains UNCHANGED — only the WIN display counts down.
-/// Used for DU loss siphon — the player watches their winnings disappear.
+async function syncAfterTakeScore(recovery) {
+    const { signal } = recovery.controller;
+    if (signal.aborted || window.takeScoreRecovery !== recovery) return;
+    try {
+        const attemptSignal = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
+        recovery.replay = recoverPendingCabinetCommand(attemptSignal);
+        await recovery.replay;
+        if (signal.aborted) return;
+        const snapshot = await fetchCabinetSnapshot(attemptSignal);
+        if (signal.aborted) return;
+        if (receiveCabinetSnapshot(snapshot)) {
+            window.takeScoreRecovery = null;
+            setButtonStates();
+            return;
+        }
+    } catch (error) {
+        if (signal.aborted) return;
+        console.warn('TAKE SCORE sync failed:', error.message);
+    }
+    showMessage('SYNCING CABINET...');
+    setTimeout(() => syncAfterTakeScore(recovery), 2000);
+}
+
 async function mainTakeScore() {
-    if (!(gameState === 'win' || gameState === 'doubleup') || takeScoreAnimating) return;
+    if (!(gameState === 'win' || gameState === 'doubleup') || takeScoreAnimating || window.takeScoreRecovery) return;
     takeScoreAnimating = true;
     if (window.CabinetState) CabinetState.setPresentationLocked(true);
     playPress();
-    stopShuffle();
     const collectHandRank = gameState === 'doubleup'
         ? (duHighlightHandRank || currentHandRank)
         : currentHandRank;
-    hideDuInfo();
-    duSessionStarted = false;
-    roundDoubleUpAvailable = false;
-    takeHalfUsedThisRound = false;
-    resetDoubleUpPanelState();
-    clearLucky5Effects();
 
-    winAmount = 0;
-
-    gameState = 'idle';
-    updatePaytable();
-    updateBonusBar(null);
-    updateWinAmountDisplay(0);
-    updateWinIndicator(0);
-    setButtonStates();
-    showIdleTitle();
-    updateIdleOverlayVisibility();
-
-    let machineClosed = false;
     try {
-        const result = await playCabinetAction('take_score', { round_id: roundId });
-        const cashoutAmount = result.currentAmount;
+        const { result, snapshot } = await playCabinetAction('take_score', { round_id: roundId }, true);
+        // Apply the settled snapshot after the credit drain has finished.
+        receiveCabinetSnapshot(snapshot);
+        stopShuffle();
+        hideDuInfo();
+        duSessionStarted = false;
+        roundDoubleUpAvailable = false;
+        takeHalfUsedThisRound = false;
+        resetDoubleUpPanelState();
+        clearLucky5Effects();
+        winAmount = 0;
+        gameState = 'idle';
+        updatePaytable();
+        updateBonusBar(null);
+        updateWinAmountDisplay(0);
+        updateWinIndicator(0);
+        showIdleTitle();
+        updateIdleOverlayVisibility();
 
-        await animateDrainToCredits(cashoutAmount, balance, collectHandRank);
+        await animateDrainToCredits(result.currentAmount, balance, collectHandRank);
         syncMachineCreditsFromResponse(result);
 
         if (result.status === 'MachineClosed') {
-            machineClosed = true;
             showMessage(getMachineCloseMessage('cashing-out'), 'win');
             try {
                 await cashOutMachine();
@@ -3423,20 +3450,21 @@ async function mainTakeScore() {
             }
         }
     } catch (e) {
-        showMessage(e.message, 'lose');
-        try { await fetchAndRestoreFromSnapshot(); } catch (recoveryError) {
-            showMessage(recoveryError.message, 'lose');
+        if (e.definitive && e.data?.snapshot) {
+            showMessage(e.message, 'lose');
+            receiveCabinetSnapshot(e.data.snapshot);
+        } else {
+            window.takeScoreRecovery = { controller: new AbortController(), replay: null };
         }
-        return;
     } finally {
         takeScoreAnimating = false;
         if (window.CabinetState) CabinetState.setPresentationLocked(false);
         _flushDeferredServerSnapshot();
+        setButtonStates();
     }
-
-    if (!machineClosed) {
-        await fetchMachineSession();
-        refreshIdleMachineState();
+    if (window.takeScoreRecovery) {
+        showMessage('SYNCING CABINET...');
+        await syncAfterTakeScore(window.takeScoreRecovery);
     }
 }
 
@@ -3761,10 +3789,17 @@ async function joinMachineAsSpectator(id) {
 }
 
 async function leaveMachine(id) {
-    await recoverPendingCabinetCommand();
-    await fetchAndRestoreFromSnapshot();
-    if (gameState === 'idle' && reservationId) {
-        await submitCabinetCommand('cancel_stake', { reservation_id: reservationId });
+    const recovery = window.takeScoreRecovery;
+    if (recovery) {
+        // Let the outgoing replay finish its local bookkeeping before changing machines.
+        // An aborted replay leaves its unconfirmed command stored for the next visit.
+        recovery.controller.abort();
+        await recovery.replay?.catch(() => {});
+    } else {
+        await fetchAndRestoreFromSnapshot();
+        if (gameState === 'idle' && reservationId) {
+            await submitCabinetCommand('cancel_stake', { reservation_id: reservationId });
+        }
     }
     if (!isHubConnected()) return;
     try {
