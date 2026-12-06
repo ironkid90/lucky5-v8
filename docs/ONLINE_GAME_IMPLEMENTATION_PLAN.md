@@ -1,10 +1,55 @@
 # Lucky5 online video poker implementation plan
 
-## Release and baseline
+## Simulated-credit release handoff
 
-Ship a Lebanese web cabinet that a player can fund, play, double up, collect and recover. An operator must be able to explain every balance and disputed hand from durable records. The first milestone is a complete, correctly accounted hand through browser and API. Use the existing ASP.NET Core host, vanilla JavaScript and CleanRoom engine as a modular monolith. Keep Wild Witch behind a separate rollout gate until its rules and client pass their own fixtures.
+The release candidate is the Lebanese web cabinet with operator-issued test credits. A player must be able to finish and recover a hand, and an operator must be able to explain its balance from receipts. Render is for test-only QA. Payments, real-money wagering and production rollout are outside this release. Any future commercial or legal sign-off requires a separate owner decision. Wild Witch has its own fixtures and rollout gate.
 
-This is the implementation backlog. Baseline observations refer to [commit 71f2bc2b026e](https://github.com/ironkid90/lucky5-v8/tree/71f2bc2b026ed124be83b44943ec40d11ebdadf2). The toolkit commit supplies onboarding, dependency setup and verification. Track subsequent changes against these observations. Start with the [code map and task skills](agent-guide/README.md).
+This is the parent roadmap. Start each handoff here, then use the [agent guide](agent-guide/README.md), [verification commands](ONLINE_GAME_VERIFICATION.md) and [GitHub/Beads workflow](github-workspace-pilot.md). Sections 1–8 below retain the original engineering contracts and findings from [the toolkit baseline](https://github.com/ironkid90/lucky5-v8/tree/71f2bc2b026ed124be83b44943ec40d11ebdadf2). Use the sequence below to claim remaining work.
+
+### What has landed
+
+On 2026-12-06 the remote refs were `main` = `b461ec439e9f31cee60b27bc3090a3bf3f7f2c6c` (requested base, merge of #133). `lucky5-render-qa` = `18d745578bfe6933b82608152b0893bc58ca73e4` (merge of #132), three commits behind. The running Render revision still needs a service-side check. The following receipts belong to their original revisions.
+
+| Source | Evidence to carry forward |
+|---|---|
+| [#131, durable online cabinet](https://github.com/ironkid90/lucky5-v8/pull/131) | Independent checks covered two published API nodes sharing PostgreSQL/Redis, replay of the same DEAL after node A died after commit, seat recovery, spectator privacy and assigned-agent scope. The PR identifies the tested commits for [crash recovery](https://github.com/ironkid90/lucky5-v8/commit/ec5ea1f454ebf78a381c7117fc50ce6246907c97) and [scoped operator history](https://github.com/ironkid90/lucky5-v8/commit/db8d7f43264b241121ba7468478dd7b175cb6118). |
+| [#132, cabinet and recovery](https://github.com/ironkid90/lucky5-v8/pull/132) | Desktop and Pixel 7 emulation checked viewport bounds, the five-card board, SWITCH protection and restoration on reload. Collection cleared the label after settlement. Android device sign-off and the pending-collection interval remain open. |
+| [Repeat-wager and reveal handoff](https://github.com/ironkid90/lucky5-v8/commit/c621dab18205068ba42c7e852361fdc6fc09fd2c) | Idle DEAL reuses the exact last eligible stake. Retrying a lost reply returns the same round and charges once. BET starts at the tier minimum or the below-minimum final hand. DEAL, replacement DRAW and double-up share the reveal treatment, with a 200 ms reel step. The outgoing agent updated the existing skills and reported a local Release build, 49 frontend tests, 15 .NET tests, three browser journeys and two-node PostgreSQL/Redis checks. |
+| [#133, admin reconciliation](https://github.com/ironkid90/lucky5-v8/pull/133) | Merged. The admin-only player detail compares available + reserved machine credits with recorded movements. Coverage includes partial antes, separately pending awards, missing history and agent denial. Attributable opening balances, progressive postings and period statements remain open. |
+
+### Milestones in dependency order
+
+Each row depends on the previous row's accepted receipt. Use one builder and branch per PR. Look up existing GitHub issues, PRs and Beads claims before assigning work. Reuse matching IDs and link them to this plan. At handoff, the GitHub open-issue lookup returned no entries and the checked-in Beads export recorded zero issues. The live Beads queue still needs an owner check. A red baseline can advance specifically to its corrective PR with the failure recorded. Keep all other blocked work queued.
+
+| Order and next owner | Deliverable and acceptance |
+|---|---|
+| 1. Baseline — independent QA | Pin current main and QA refs. Run the Release, funded browser, PostgreSQL/Redis and role checks below on a clean checkout. Record each pass, failure or unavailable environment on the existing work item. Use the first cabinet PR for a failing protected-collection fixture. |
+| 2. Protected collection — cabinet builder | Small client + browser-test PR specified below. Compare the failing base and corrected head. Preserve repeat DEAL, last-hand antes, animation and server settlement. |
+| 3. Operational recovery — persistence builder | Rehearse migration, backup and restore against disposable PostgreSQL and Redis. Recover an in-flight hand and reservation on a second published node. Compare openings, outstanding awards, replayed receipt and closing balances. Include readiness under database loss and recovery. Record the commands and recovery time. |
+| 4. Attributable journal — ledger builder | Add attributable opening and reservation entries for one machine and reconcile a test period across wallet, machine and settlement, including partial/zero ante and split collection. Follow with a separate PR for progressive funding, awards and closure. Show retry deduplication and report unknown historical openings explicitly. |
+| 5. Operator audit — operator builder | Extend the existing admin detail with a period statement from the accepted journal. Trace opening + signed movements = closing through receipt, actor and round. Verify admin detail/export, assigned-agent statements, cross-agent denial, and spectator privacy in the two-node fixture. |
+| 6. Mobile and accessibility — cabinet QA/builder | Use the existing portrait fixture, then Android Chrome on a physical device or accelerated emulator. Cover small viewport, text zoom, touch targets, keyboard focus/activation, non-color protection status, reduced motion, audio unlock, rotation and background/resume during a pending command. Record device, browser, viewport and outstanding gaps. |
+| 7. Balance evidence — simulation owner, then product owner | The prior run matched the [135,000-hand CSV](ONLINE_GAME_VERIFICATION.md#balance-comparison) byte for byte. Reproduce it at the candidate SHA, then record a longer independent-seed comparison and rare jackpot/close fixtures. Record profile, strategies, wager and ante debits, payout channels, liabilities, closes and seed-level uncertainty. The separate approximate regression observed 104.35% against nominal 80%. The product owner must explicitly accept a measured profile, limits and tolerances, or request a separately reviewed policy PR. |
+| 8. Release readiness — orchestrator | Assemble the accepted exact-SHA receipts, test-only QA smoke and rollback rehearsal. List remaining decisions and owners. Hold the candidate for missing required checks, unexplained credit differences or unaccepted balance policy. Record the simulated-credit technical decision separately from any future commercial review. |
+
+### First cabinet PR after the baseline
+
+The [#132 review comment](https://github.com/ironkid90/lucky5-v8/pull/132#discussion_r4813301938) describes protection disappearing during TAKE SCORE. At the pinned main, `mainTakeScore` calls `resetDoubleUpPanelState()` before awaiting `playCabinetAction('take_score', …)`. The reset sets `duIsNoLoseActive` to false and renders the empty banner. The protected SWITCH journey checks reload and eventual collection. Its lost-response assertion exercises an earlier hand. Source inspection supports the ordering concern. A timed observation on the current browser build is still due.
+
+- **Files.** Extend the protected SWITCH path in [cabinet.smoke.spec.js](../tests/e2e/cabinet.smoke.spec.js). Limit the implementation to the TAKE SCORE presentation and authoritative snapshot handling in [game.js](../server/src/Lucky5.Api/wwwroot/js/game.js). The existing [settlement skill](../.agents/skills/lucky5-round-settlement/SKILL.md) defines the award contract.
+- **Before the fix.** Use the deterministic fixture to enter a server-confirmed protected round. Gate the command before forwarding it, wait until TAKE SCORE is pending, then assert the banner remains visibly active and repeat input cannot issue a second collection. Record that observation on the base SHA.
+- **Acceptance.** Release the request and verify the banner clears on confirmed settlement. Reject a collection before commit and verify the protected snapshot, unchanged balance, visible status and usable retry. Drop a response after commit, recover the original receipt or settled snapshot, and verify one award, zero outstanding and no stale banner after reload. Check unprotected collection still works. Run the funded browser fixture and cabinet clock tests.
+- **Rollback.** Revert the client and fixture PR together through normal review if input locks, stale protection or duplicate collection appears. Restore the last verified QA client through the QA gate and re-read the authoritative snapshot. A UI rollback must never replay a payout. The owner decision on balance policy is independent of this fix.
+
+### Evidence required to advance
+
+1. An independent verifier checks out the full PR head SHA and runs the [repository checks](ONLINE_GAME_VERIFICATION.md#run-the-checks), including `dotnet publish server/src/Lucky5.Api -c Release`, the actual funded browser fixture and the [published two-process crash run](ONLINE_GAME_VERIFICATION.md#postgresql-and-redis) on disposable stores. Record the commands, versions, results, redacted receipt/trace and environment. The QA owner runs the same verification on the merged candidate before handing it to Render. Recheck the SHA after review changes.
+2. The orchestrator records hosted CI separately. The last reported billing lock prevented job steps from starting. The [Agent toolkit run on main](https://github.com/ironkid90/lucky5-v8/actions/runs/47677982450) reports failure. Keep required checks and Render **After CI Checks Pass** in place. A blocked hosted gate holds promotion even when independent checks pass.
+3. After an authorized QA promotion, compare the intended SHA, remote QA branch SHA and Render service's deployed SHA. Require all three to match. Check `/health/live` and `/health/ready`, then open the cabinet in a browser, check for page errors, and run login → test-credit funding → BET → DEAL → HOLD → DRAW → collect → lobby. Exercise admin, assigned agent, other agent, player and spectator boundaries with fixture identities. Use a winning test hand for collection and record balances before and after. Record results against that QA SHA before advancing.
+4. Render QA state is ephemeral and has neither PostgreSQL nor Redis. Keep durable evidence on the separate two-node fixture. The [Azure](../.github/workflows/deploy-azure.yml) and [Cloud Run](../.github/workflows/deploy-cloud-run.yml) deployment jobs require manual dispatch. If QA fails, hold the next milestone and return QA to the last independently verified revision through the normal checks. Preserve receipts and accepted round obligations.
+5. Leave the issue or draft PR with its Bead/issue ID if assigned, dependency, branch + full SHA, commands and actual results, open risks, rollback point and next owner/action. At a quota interruption also record unpublished changes, the last completed check and the first command to resume. On resumption, check the claim and remote refs before continuing.
+
+## Gameplay contracts
 
 | Product decision | Required behavior |
 |---|---|
@@ -21,9 +66,7 @@ The [verification guide](ONLINE_GAME_VERIFICATION.md) records implementation che
 
 ## Cabinet visual fidelity milestone
 
-Complete the cabinet display pass before taking up the remaining release gates. Use scalable labels and numerals, distinct wager and payout colors, and legible, tactile controls. Verify that an eligible SWITCH places a durable red status below the paytable, that reloading restores it from the server, and that settling clears it. Keep the funded browser journeys and cabinet clock regressions in the verification run. [Design, findings and device QA](CABINET_VISUAL_FIDELITY.md)
-
-The repeat-wager follow-up gives idle DEAL a server-confirmed amount and puts the deal, replacement, and double-up reveal on the same card treatment. The next engineering milestone is journal reconciliation across wallet, machine, reservation, progressive and settlement accounts. [Verification and open release gates](ONLINE_GAME_VERIFICATION.md)
+The [visual milestone](CABINET_VISUAL_FIDELITY.md) records the scalable labels, wager and payout colors, red SWITCH protection status, viewport checks and cabinet clock. Carry these forward in the pending-collection regression above. The [verification guide](ONLINE_GAME_VERIFICATION.md) records the subsequent repeat-wager and admin reconciliation coverage.
 
 ## Evidence at the baseline
 
@@ -146,4 +189,4 @@ The first journal milestone adds an admin reconciliation baseline on the player 
 2. Gate by tier and phase. Pass the wager cases, deterministic loss/win/DU/jackpot cases, recovery and two-instance tests, then operator reconciliation. Include touch, background/resume, duplicate inputs, two tabs, occupied seats and spectator access. Run mobile sign-off on actual Android Chrome or a supported Android emulator.
 3. Rehearse migration and restore, including in-flight rounds. Canary one Lebanese cabinet. Monitor first DEAL, failed collections, stuck hands, outbox lag and financial discrepancies. Roll back admissions/client rollout independently while continuing to settle accepted rounds on the pinned rules.
 
-For each milestone deliver the failing scenario, code ownership boundary, change, test command, measured result and a redacted trace or receipt. Finish the operator balance report and select production policy explicitly before expanding the rollout.
+For each milestone deliver the failing scenario, code ownership boundary, change, test command, measured result and a redacted trace or receipt. Use the current simulated-credit milestone sequence above for sign-off and handoff.
