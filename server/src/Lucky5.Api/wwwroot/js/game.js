@@ -114,6 +114,7 @@ let roundDoubleUpAvailable = false;
 let takeHalfUsedThisRound = false;
 let jackpots = null;
 let takeScoreAnimating = false;
+window.takeScoreAction = null;
 window.takeScoreRecovery = null;
 let handsPlayed = 0;
 let currentHandRank = null;
@@ -680,6 +681,11 @@ function resetGameRuntimeState({ clearSelection = false } = {}) {
     roundDoubleUpAvailable = false;
     takeHalfUsedThisRound = false;
     takeScoreAnimating = false;
+    if (window.takeScoreAction) {
+        window.takeScoreAction.controller.abort();
+        window.takeScoreAction = null;
+        if (window.CabinetState) CabinetState.setPresentationLocked(false);
+    }
     window.takeScoreRecovery?.controller.abort();
     window.takeScoreRecovery = null;
     currentHandRank = null;
@@ -857,6 +863,7 @@ async function submitCabinetCommand(commandType, payload, retryOnStale = false, 
     let retryStale = false;
     try {
         const result = await apiCall('POST', '/api/Game/cabinet/command', command, signal);
+        signal?.throwIfAborted();
         if (!result || typeof result.accepted !== 'boolean' || (result.accepted && !result.snapshot)) throw new Error('Incomplete command acknowledgement');
         savePendingCabinetCommand(null);
         if (!replayingScore && result.snapshot && (!includeResult || !result.accepted)) applyCabinetSnapshot(result.snapshot);
@@ -865,6 +872,7 @@ async function submitCabinetCommand(commandType, payload, retryOnStale = false, 
         if (includeResult || replayingScore) _noteAppliedStateVersion(result);
         return includeResult ? result : result.snapshot;
     } catch (error) {
+        signal?.throwIfAborted();
         // A lost response is NOT a rejection: never cancel/refund or mint another ID.
         const rejection = error.data;
         if (rejection?.accepted === false || error.definitive) {
@@ -893,15 +901,16 @@ async function submitCabinetCommand(commandType, payload, retryOnStale = false, 
     if (retryStale) return submitCabinetCommand(commandType, payload, false, includeResult, signal);
 }
 
-async function playCabinetAction(commandType, payload, includeSnapshot = false) {
-    const receipt = await submitCabinetCommand(commandType, payload, false, true);
+async function playCabinetAction(commandType, payload, includeSnapshot = false, signal) {
+    const receipt = await submitCabinetCommand(commandType, payload, false, true, signal);
     const result = receipt.actionResult ?? receipt.action_result;
     if (!result) throw new Error('COMMAND RESULT MISSING — SYNCING CABINET');
     return includeSnapshot ? { result, snapshot: receipt.snapshot } : result;
 }
 
 async function recoverPendingCabinetCommand(signal) {
-    if (!signal && window.takeScoreRecovery) return window.takeScoreRecovery.replay;
+    const collection = window.takeScoreAction ?? window.takeScoreRecovery;
+    if (!signal && collection) return collection.request;
     const stored = sessionStorage.getItem(pendingCommandStorageKey());
     const pending = _pendingCabinetCommand || (stored ? JSON.parse(stored) : null);
     if (pending) {
@@ -1121,8 +1130,9 @@ function isMachineClosedForUi() {
 
 // ── 4. SESSION MANAGEMENT ──────────────────────────────────────────────
 // Machine session, token helpers, credit sync.
-async function fetchMachineSession() {
-    const session = await apiCall('GET', getMachineSessionPath());
+async function fetchMachineSession(signal) {
+    const session = await apiCall('GET', getMachineSessionPath(), undefined, signal);
+    signal?.throwIfAborted();
     syncStakeReservation(session);
     syncMachineCreditsFromResponse(session);
     syncMachineSessionState(session);
@@ -1164,8 +1174,9 @@ async function cashInMachine(amount) {
     return session;
 }
 
-async function cashOutMachine() {
-    const session = await playCabinetAction('cash_out', {});
+async function cashOutMachine(signal) {
+    const session = await playCabinetAction('cash_out', {}, false, signal);
+    signal?.throwIfAborted();
     syncMachineCreditsFromResponse(session);
     syncMachineSessionState(session);
     walletBalance = session.walletBalance ?? walletBalance;
@@ -3299,7 +3310,8 @@ function animateJackpotFill(amount, startBalance, handName) {
     });
 }
 
-function animateDrainToCredits(amount, startBalance, handRank = null) {
+function animateDrainToCredits(amount, startBalance, handRank = null, signal) {
+    if (signal?.aborted) return Promise.resolve();
     return new Promise((resolve) => {
         takeScoreAnimating = true;
         setButtonStates();
@@ -3325,6 +3337,7 @@ function animateDrainToCredits(amount, startBalance, handRank = null) {
         let lastTickToggle = 0;
 
         const tickHandler = function(tickCount) {
+            if (signal?.aborted) return;
             elapsedTicks++;
             const progress = Math.min(elapsedTicks / totalTicks, 1);
             const ease = 1 - Math.pow(1 - progress, 3);
@@ -3365,6 +3378,7 @@ function animateDrainToCredits(amount, startBalance, handRank = null) {
 
             if (progress >= 1) {
                 CabinetClock.unregisterHandler(tickHandler);
+                signal?.removeEventListener('abort', cancel);
                 // Snap to exact final values — no floating-point drift on the last frame.
                 balance = startBalance + amount;
                 if (creditsSpan) creditsSpan.textContent = formatNum(balance);
@@ -3374,12 +3388,19 @@ function animateDrainToCredits(amount, startBalance, handRank = null) {
                 if (payAmountEl) payAmountEl.textContent = '0';
                 creditsEl.classList.remove('credit-ticking');
                 if (payRow) payRow.classList.remove('du-highlight');
-                takeScoreAnimating = false;
+                if (!signal) takeScoreAnimating = false;
                 updatePaytable();
                 resolve();
             }
         };
 
+        const cancel = () => {
+            CabinetClock.unregisterHandler(tickHandler);
+            creditsEl.classList.remove('credit-ticking');
+            payRow?.classList.remove('du-highlight');
+            resolve();
+        };
+        signal?.addEventListener('abort', cancel, { once: true });
         CabinetClock.registerHandler(tickHandler);
     });
 }
@@ -3389,8 +3410,8 @@ async function syncAfterTakeScore(recovery) {
     if (signal.aborted || window.takeScoreRecovery !== recovery) return;
     try {
         const attemptSignal = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
-        recovery.replay = recoverPendingCabinetCommand(attemptSignal);
-        await recovery.replay;
+        recovery.request = recoverPendingCabinetCommand(attemptSignal);
+        await recovery.request;
         if (signal.aborted) return;
         const snapshot = await fetchCabinetSnapshot(attemptSignal);
         if (signal.aborted) return;
@@ -3409,6 +3430,9 @@ async function syncAfterTakeScore(recovery) {
 
 async function mainTakeScore() {
     if (!(gameState === 'win' || gameState === 'doubleup') || takeScoreAnimating || window.takeScoreRecovery) return;
+    const action = { controller: new AbortController(), request: null };
+    const { signal } = action.controller;
+    window.takeScoreAction = action;
     takeScoreAnimating = true;
     if (window.CabinetState) CabinetState.setPresentationLocked(true);
     playPress();
@@ -3417,7 +3441,9 @@ async function mainTakeScore() {
         : currentHandRank;
 
     try {
-        const { result, snapshot } = await playCabinetAction('take_score', { round_id: roundId }, true);
+        action.request = playCabinetAction('take_score', { round_id: roundId }, true, signal);
+        const { result, snapshot } = await action.request;
+        if (signal.aborted) return;
         // Apply the settled snapshot after the credit drain has finished.
         receiveCabinetSnapshot(snapshot);
         stopShuffle();
@@ -3436,33 +3462,42 @@ async function mainTakeScore() {
         showIdleTitle();
         updateIdleOverlayVisibility();
 
-        await animateDrainToCredits(result.currentAmount, balance, collectHandRank);
+        await animateDrainToCredits(result.currentAmount, balance, collectHandRank, signal);
+        if (signal.aborted) return;
         syncMachineCreditsFromResponse(result);
 
         if (result.status === 'MachineClosed') {
             showMessage(getMachineCloseMessage('cashing-out'), 'win');
             try {
-                await cashOutMachine();
-                await fetchMachineSession();
+                action.request = cashOutMachine(signal);
+                await action.request;
+                if (signal.aborted) return;
+                action.request = fetchMachineSession(signal);
+                await action.request;
+                if (signal.aborted) return;
                 refreshIdleMachineState('CASHED OUT - MACHINE READY', 'win');
             } catch (_) {
-                showMessage(getMachineCloseMessage(), 'win');
+                if (!signal.aborted) showMessage(getMachineCloseMessage(), 'win');
             }
         }
     } catch (e) {
+        if (signal.aborted) return;
         if (e.definitive && e.data?.snapshot) {
             showMessage(e.message, 'lose');
             receiveCabinetSnapshot(e.data.snapshot);
         } else {
-            window.takeScoreRecovery = { controller: new AbortController(), replay: null };
+            window.takeScoreRecovery = { controller: new AbortController(), request: null };
         }
     } finally {
-        takeScoreAnimating = false;
-        if (window.CabinetState) CabinetState.setPresentationLocked(false);
-        _flushDeferredServerSnapshot();
-        setButtonStates();
+        if (!signal.aborted) {
+            window.takeScoreAction = null;
+            takeScoreAnimating = false;
+            if (window.CabinetState) CabinetState.setPresentationLocked(false);
+            _flushDeferredServerSnapshot();
+            setButtonStates();
+        }
     }
-    if (window.takeScoreRecovery) {
+    if (!signal.aborted && window.takeScoreRecovery) {
         showMessage('SYNCING CABINET...');
         await syncAfterTakeScore(window.takeScoreRecovery);
     }
@@ -3789,12 +3824,12 @@ async function joinMachineAsSpectator(id) {
 }
 
 async function leaveMachine(id) {
-    const recovery = window.takeScoreRecovery;
-    if (recovery) {
-        // Let the outgoing replay finish its local bookkeeping before changing machines.
-        // An aborted replay leaves its unconfirmed command stored for the next visit.
-        recovery.controller.abort();
-        await recovery.replay?.catch(() => {});
+    const collection = window.takeScoreAction ?? window.takeScoreRecovery;
+    if (collection) {
+        // Finish the outgoing request's local bookkeeping under its original machine key.
+        // An aborted request leaves its unconfirmed command stored for the next visit.
+        collection.controller.abort();
+        await collection.request?.catch(() => {});
     } else {
         await fetchAndRestoreFromSnapshot();
         if (gameState === 'idle' && reservationId) {

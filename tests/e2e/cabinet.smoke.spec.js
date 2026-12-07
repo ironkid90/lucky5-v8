@@ -2,6 +2,79 @@ import { devices, expect, test } from '@playwright/test';
 
 const pixel = devices['Pixel 7'];
 const touchProfile = { viewport: pixel.viewport, isMobile: true, hasTouch: true, userAgent: pixel.userAgent };
+const cabinetCommandPath = '**/api/Game/cabinet/command';
+
+function cabinetFixture(page, defaultMachine, defaultFunding) {
+    const signIn = async () => {
+        await page.goto('/');
+        await expect(page).toHaveTitle(/Lucky 5/);
+        await page.locator('#auth-username').fill('tester');
+        await page.locator('#auth-password').fill('password');
+        await page.locator('#auth-submit').click();
+        await expect(page.locator('#lobby-screen.active')).toBeVisible();
+    };
+    const openMachine = async machine => {
+        await page.locator('.lobby-machine-card')
+            .filter({ has: page.getByText('CAB #' + machine, { exact: true }) }).click();
+        await expect(page.locator('#game-screen.active')).toBeVisible();
+    };
+    const readSnapshot = (machine = defaultMachine) => page.evaluate(async id => {
+        const response = await fetch('/api/Game/machine/' + id + '/cabinet-snapshot', {
+            headers: { Authorization: 'Bearer ' + sessionStorage.getItem('lucky5_token') }
+        });
+        if (!response.ok) throw new Error('Snapshot HTTP ' + response.status);
+        return (await response.json()).data;
+    }, machine);
+    const fundMachine = async (machine = defaultMachine, amount = defaultFunding) => {
+        await page.locator('#btn-menu').click();
+        await page.locator('#btn-cash-in').click();
+        await page.locator('#admin-modal-inputs input').fill(String(amount));
+        await page.locator('#admin-modal-btn-confirm').click();
+        await expect.poll(async () => Number((await readSnapshot(machine)).credits.machine_credits)).toBe(amount);
+    };
+    const setHolds = async desiredHolds => {
+        for (let index = 0; index < 5; index++) {
+            const button = page.locator('.cab-hold[data-index="' + index + '"]');
+            const active = await button.evaluate(node => node.classList.contains('active'));
+            if (active !== desiredHolds.includes(index)) {
+                await button.click();
+                if (desiredHolds.includes(index)) await expect(button).toHaveClass(/\bactive\b/);
+                else await expect(button).not.toHaveClass(/\bactive\b/);
+            }
+        }
+    };
+    const commandResponse = type => page.waitForResponse(response =>
+        response.request().method() === 'POST'
+        && new URL(response.url()).pathname.toLowerCase() === '/api/game/cabinet/command'
+        && response.request().postDataJSON().command_type === type, { timeout: 15000 });
+    const awardEntries = roundId => page.evaluate(async round => {
+        const response = await fetch('/api/Auth/MemberHistory', {
+            headers: { Authorization: 'Bearer ' + sessionStorage.getItem('lucky5_token') }
+        });
+        if (!response.ok) throw new Error('Member history HTTP ' + response.status);
+        return (await response.json()).data.filter(entry => entry.type === 'DoubleUpCashout'
+            && entry.reference === round.replaceAll('-', ''));
+    }, roundId);
+    const drawAndSwitchToProtection = async () => {
+        const deal = page.locator('#btn-deal');
+        const status = page.locator('#paytable').getByRole('status');
+        await expect(deal).toBeEnabled({ timeout: 15000 });
+        await setHolds((await readSnapshot()).hand.advised_holds);
+        await deal.click();
+        const switchButton = page.getByRole('button', { name: 'SWITCH', exact: true });
+        await expect(switchButton).toBeEnabled({ timeout: 15000 });
+        await expect(status).toBeEmpty();
+        const switched = commandResponse('double_up_switch');
+        await switchButton.click();
+        const protectedRound = (await (await switched).json()).data.action_result;
+        expect(protectedRound.dealerCard.code).toBe('5S');
+        expect(protectedRound.isNoLoseActive).toBe(true);
+        await expect(status).toHaveText('LUCKY5 IS ACTIVE');
+        await expect(status).toBeVisible();
+        await expect(page.locator('#btn-take-score')).toBeEnabled({ timeout: 15000 });
+    };
+    return { signIn, openMachine, readSnapshot, fundMachine, setHolds, commandResponse, awardEntries, drawAndSwitchToProtection };
+}
 
 // Run against an isolated Development host with the seeded tester and empty seats.
 for (const scenario of [
@@ -29,17 +102,9 @@ for (const scenario of [
                     });
                 });
             }
-            await page.goto('/');
-            await expect(page).toHaveTitle(/Lucky 5/);
-            await page.locator('#auth-username').fill('tester');
-            await page.locator('#auth-password').fill('password');
-            await page.locator('#auth-submit').click();
-            await expect(page.locator('#lobby-screen.active')).toBeVisible();
-            const openMachine = async machine => {
-                await page.locator('.lobby-machine-card')
-                    .filter({ has: page.getByText('CAB #' + machine, { exact: true }) }).click();
-                await expect(page.locator('#game-screen.active')).toBeVisible();
-            };
+            const { signIn, openMachine, readSnapshot, fundMachine, setHolds, commandResponse, awardEntries,
+                drawAndSwitchToProtection } = cabinetFixture(page, scenario.machine, scenario.funding);
+            await signIn();
             await openMachine(scenario.machine);
 
             const paytable = page.locator('#paytable');
@@ -58,22 +123,8 @@ for (const scenario of [
             await expect(betLabel).toHaveCSS('font-family', /IBM Plex Mono/);
             await expect(page.getByRole('button', { name: 'Menu', exact: true })).toBeVisible();
 
-            const readSnapshot = async (machine = scenario.machine) => page.evaluate(async id => {
-                const response = await fetch('/api/Game/machine/' + id + '/cabinet-snapshot', {
-                    headers: { Authorization: 'Bearer ' + sessionStorage.getItem('lucky5_token') }
-                });
-                if (!response.ok) throw new Error('Snapshot HTTP ' + response.status);
-                return (await response.json()).data;
-            }, machine);
             const opening = await readSnapshot();
             expect(Number(opening.credits.machine_credits)).toBe(0);
-            const fundMachine = async (machine = scenario.machine, amount = scenario.funding) => {
-                await page.locator('#btn-menu').click();
-                await page.locator('#btn-cash-in').click();
-                await page.locator('#admin-modal-inputs input').fill(String(amount));
-                await page.locator('#admin-modal-btn-confirm').click();
-                await expect.poll(async () => Number((await readSnapshot(machine)).credits.machine_credits)).toBe(amount);
-            };
             await fundMachine();
             expect(Number((await readSnapshot()).credits.wallet_balance)).toBe(Number(opening.credits.wallet_balance) - scenario.funding);
 
@@ -114,23 +165,8 @@ for (const scenario of [
             });
             expect(handBounds).toEqual([true, true, true, true, true]);
             const hold = page.locator('.cab-hold[data-index="0"]');
-            const setHolds = async desiredHolds => {
-                for (let index = 0; index < 5; index++) {
-                    const button = page.locator('.cab-hold[data-index="' + index + '"]');
-                    const active = await button.evaluate(node => node.classList.contains('active'));
-                    if (active !== desiredHolds.includes(index)) {
-                        await button.click();
-                        if (desiredHolds.includes(index)) await expect(button).toHaveClass(/\bactive\b/);
-                        else await expect(button).not.toHaveClass(/\bactive\b/);
-                    }
-                }
-            };
             await setHolds(scenario.deterministicWin ? dealt.hand.advised_holds : [0]);
             if (!scenario.deterministicWin) await expect(hold).toHaveClass(/\bactive\b/);
-            const commandResponse = type => page.waitForResponse(response =>
-                response.request().method() === 'POST'
-                && new URL(response.url()).pathname.toLowerCase() === '/api/game/cabinet/command'
-                && response.request().postDataJSON().command_type === type, { timeout: 15000 });
             const drawn = commandResponse('draw');
             await deal.click();
             const response = await drawn;
@@ -179,7 +215,7 @@ for (const scenario of [
                 await expect(status).toBeEmpty();
 
                 let committedCommand;
-                const commandPath = '**/api/Game/cabinet/command';
+                const commandPath = cabinetCommandPath;
                 const dropUnprotectedCollection = async route => {
                     const command = route.request().postDataJSON();
                     if (command.command_type !== 'take_score' || committedCommand) return route.continue();
@@ -211,22 +247,6 @@ for (const scenario of [
 
                 await deal.click();
                 await expect.poll(async () => (await readSnapshot()).game_state).toBe('hold');
-                const drawAndSwitchToProtection = async () => {
-                    await expect(deal).toBeEnabled({ timeout: 15000 });
-                    await setHolds((await readSnapshot()).hand.advised_holds);
-                    await deal.click();
-                    const switchButton = page.getByRole('button', { name: 'SWITCH', exact: true });
-                    await expect(switchButton).toBeEnabled({ timeout: 15000 });
-                    await expect(status).toBeEmpty();
-                    const switched = commandResponse('double_up_switch');
-                    await switchButton.click();
-                    const protectedRound = (await (await switched).json()).data.action_result;
-                    expect(protectedRound.dealerCard.code).toBe('5S');
-                    expect(protectedRound.isNoLoseActive).toBe(true);
-                    await expect(status).toHaveText('LUCKY5 IS ACTIVE');
-                    await expect(status).toBeVisible();
-                    await expect(score).toBeEnabled({ timeout: 15000 });
-                };
                 await drawAndSwitchToProtection();
                 await expect(status).toHaveCSS('color', 'rgb(255, 101, 95)');
                 const lastPayout = await paytable.locator('.pay-row').last().boundingBox();
@@ -259,14 +279,7 @@ for (const scenario of [
                     expect(Number(settled.credits.machine_credits)).toBe(expectedCredits);
                     expect(Number(settled.credits.pending_win_amount)).toBe(0);
                     expect(settled.double_up?.is_lucky5_active).not.toBe(true);
-                    const entries = await page.evaluate(async round => {
-                        const response = await fetch('/api/Auth/MemberHistory', {
-                            headers: { Authorization: 'Bearer ' + sessionStorage.getItem('lucky5_token') }
-                        });
-                        if (!response.ok) throw new Error('Member history HTTP ' + response.status);
-                        return (await response.json()).data.filter(entry => entry.type === 'DoubleUpCashout'
-                            && entry.reference === round.replaceAll('-', ''));
-                    }, before.double_up.round_id);
+                    const entries = await awardEntries(before.double_up.round_id);
                     expect(entries).toEqual([expect.objectContaining({
                         amount: Number(before.credits.pending_win_amount), balanceAfter: expectedCredits
                     })]);
@@ -338,6 +351,16 @@ for (const scenario of [
                 await test.step('retries the rejected collection and clears protection on successful settlement', async () => {
                     await expect(score).toBeEnabled({ timeout: 15000 });
                     await expect(status).toHaveText('LUCKY5 IS ACTIVE');
+                    await credits.evaluate(meter => {
+                        const readMeter = () => Number(meter.textContent.replaceAll(',', ''));
+                        const values = [readMeter()];
+                        const observer = new MutationObserver(() => values.push(readMeter()));
+                        observer.observe(meter, { childList: true, subtree: true, characterData: true });
+                        window.readCollectionMeter = () => {
+                            observer.disconnect();
+                            return values;
+                        };
+                    });
                     const accepted = commandResponse('take_score');
                     await score.click();
                     const response = await accepted;
@@ -349,6 +372,10 @@ for (const scenario of [
                     await expect(status).toBeEmpty();
                     await expect(credits).toHaveText(Number(receipt.snapshot.credits.machine_credits).toLocaleString('en-US'));
                     await expect(deal).toBeEnabled({ timeout: 15000 });
+                    const values = await page.evaluate(() => window.readCollectionMeter());
+                    expect(new Set(values).size).toBeGreaterThan(2);
+                    expect(values).toEqual([...values].sort((a, b) => a - b));
+                    expect(values.at(-1)).toBe(Number(receipt.snapshot.credits.machine_credits));
                     await expect(betLabel).toBeVisible();
                 });
 
@@ -581,8 +608,174 @@ for (const scenario of [
                         expect(Number(left.credits.pending_win_amount)).toBe(0);
                     });
                 }
+                await page.locator('#btn-menu').click();
+                await page.locator('#game-back-lobby').click();
+                await expect(page.locator('#lobby-screen.active')).toBeVisible();
             }
             expect(pageErrors).toEqual([]);
         });
     });
 }
+
+test.describe('TAKE SCORE departure', () => {
+    test.use(touchProfile);
+    test.skip(process.env.LUCKY5_BROWSER_FIXTURE !== '1', 'Requires the isolated entropy fixture');
+
+    for (const phase of ['before forwarding', 'after commit', 'during the credit drain']) {
+        test(`leaves ${phase} without carrying state to the next cabinet`, async ({ page }) => {
+            test.slow();
+            const { signIn, openMachine, readSnapshot, fundMachine, setHolds, commandResponse,
+                awardEntries } = cabinetFixture(page, 3, 25000);
+            const lobby = page.locator('#lobby-screen.active');
+            const deal = page.locator('#btn-deal');
+            const bet = page.locator('#btn-bet');
+            const score = page.locator('#btn-take-score');
+            const credits = page.locator('#credits span');
+            const pageErrors = [];
+            page.on('pageerror', error => pageErrors.push(error.message));
+            const leaveCabinet = async (confirm = false) => {
+                await page.locator('#btn-menu').click();
+                await page.locator('#game-back-lobby').click();
+                if (confirm) await page.locator('#admin-modal-btn-confirm').click();
+            };
+            const pendingScore = () => page.evaluate(() => JSON.parse(sessionStorage.getItem('lucky5_command:tester:3')));
+            await signIn();
+            await openMachine(3);
+            await expect(bet).toBeEnabled();
+            await fundMachine();
+            await bet.click();
+            await expect(deal).toBeEnabled({ timeout: 15000 });
+            await deal.click();
+            await expect.poll(async () => (await readSnapshot()).game_state).toBe('hold');
+            await expect(deal).toBeEnabled({ timeout: 15000 });
+            await setHolds((await readSnapshot()).hand.advised_holds);
+            await deal.click();
+            await expect(page.getByRole('button', { name: 'SWITCH', exact: true })).toBeEnabled({ timeout: 15000 });
+            await expect(score).toBeEnabled();
+            const before = await readSnapshot();
+            expect(before.game_state).toBe('double_up');
+            expect(Number(before.credits.pending_win_amount)).toBeGreaterThan(0);
+            const duringDrain = phase === 'during the credit drain';
+            const release = Promise.withResolvers();
+            const interceptionFinished = Promise.withResolvers();
+            const requests = [];
+            let heldRequest;
+            const interceptCollection = async route => {
+                const request = route.request();
+                const command = request.postDataJSON();
+                requests.push(command);
+                if (duringDrain || command.command_type !== 'take_score' || heldRequest) return route.continue();
+                const committed = phase === 'after commit' ? await route.fetch() : null;
+                if (committed) expect((await committed.json()).data.status).toBe('accepted');
+                heldRequest = request;
+                try {
+                    const resume = await release.promise;
+                    if (!resume || request.failure()) return;
+                    if (committed) await route.fulfill({ response: committed });
+                    else await route.continue();
+                } finally {
+                    interceptionFinished.resolve();
+                }
+            };
+            if (duringDrain) {
+                await page.evaluate(() => {
+                    // Run the first real drain frame and hold the rest until the next cabinet opens.
+                    const { registerHandler, unregisterHandler } = CabinetClock;
+                    CabinetClock.registerHandler = handler => {
+                        CabinetClock.registerHandler = registerHandler;
+                        let first = true;
+                        let active = true;
+                        const held = tick => {
+                            if (!first) return;
+                            first = false;
+                            handler(tick);
+                        };
+                        CabinetClock.unregisterHandler = current => {
+                            if (current !== handler) return unregisterHandler(current);
+                            active = false;
+                            unregisterHandler(held);
+                            CabinetClock.unregisterHandler = unregisterHandler;
+                        };
+                        registerHandler(held);
+                        window.finishHeldDrain = () => {
+                            const startTick = CabinetClock.getTickCount();
+                            for (let frame = 0; active && frame <= CabinetClock.msToTicks(T.countUpMaxMs); frame++) {
+                                handler(startTick + frame);
+                            }
+                        };
+                    };
+                });
+            }
+
+            await page.route(cabinetCommandPath, interceptCollection);
+            let original;
+            try {
+                await score.click();
+                if (duringDrain) {
+                    await expect(page.locator('#game-message')).toHaveText('COLLECTING...');
+                } else {
+                    await expect.poll(() => Boolean(heldRequest)).toBe(true);
+                }
+                original = requests[0];
+                expect(original).toMatchObject({ command_type: 'take_score', machine_id: 3 });
+                expect(await pendingScore()).toEqual(duringDrain ? null : original);
+                await expect(score).toBeDisabled();
+                await expect(deal).toBeDisabled();
+                await expect(bet).toBeDisabled();
+
+                await leaveCabinet(!duringDrain);
+                await expect.poll(async () => ({ lobbyVisible: await lobby.isVisible(), pageErrors }))
+                    .toEqual({ lobbyVisible: true, pageErrors: [] });
+                if (!duringDrain) await expect.poll(() => heldRequest.failure()?.errorText).toBeTruthy();
+
+                await openMachine(1);
+                await expect(bet).toBeEnabled();
+                await expect(credits).toHaveText('0');
+                expect(await page.evaluate(() => sessionStorage.getItem('lucky5_machineId'))).toBe('1');
+                if (duringDrain) await page.evaluate(() => window.finishHeldDrain());
+                else release.resolve(true);
+                const next = await readSnapshot(1);
+                expect(next.game_state).toBe('idle');
+                expect(Number(next.credits.machine_credits)).toBe(0);
+                await expect(credits).toHaveText('0');
+                await expect(deal).toBeDisabled();
+                await expect(bet).toBeEnabled();
+                await expect(page.locator('#paytable').getByRole('status')).toBeEmpty();
+                await expect(page.locator('#game-message')).toHaveText('CASH IN FROM MENU');
+                expect(await page.evaluate(() => CabinetState.get().presentation.locked)).toBe(false);
+                expect(requests).toEqual([original]);
+                expect(await pendingScore()).toEqual(duringDrain ? null : original);
+            } finally {
+                release.resolve(false);
+                if (heldRequest) await interceptionFinished.promise;
+                await page.unroute(cabinetCommandPath, interceptCollection);
+            }
+
+            await leaveCabinet();
+            await expect(lobby).toBeVisible();
+            if (!duringDrain) {
+                const replayed = commandResponse('take_score');
+                await openMachine(3);
+                const response = await replayed;
+                expect(response.request().postDataJSON()).toEqual(original);
+                const replay = (await response.json()).data;
+                if (phase === 'after commit') expect(replay.status).toBe('duplicate');
+                else if (replay.accepted) expect(replay.action_result.currentAmount).toBe(0);
+                await expect.poll(pendingScore).toBeNull();
+                await expect(bet).toBeEnabled();
+                await expect(credits).toHaveText('0');
+                await expect(deal).toBeDisabled();
+                await leaveCabinet();
+                await expect(lobby).toBeVisible();
+            }
+            const settled = await readSnapshot();
+            expect(settled.game_state).toBe('idle');
+            expect(Number(settled.credits.machine_credits)).toBe(0);
+            expect(Number(settled.credits.pending_win_amount)).toBe(0);
+            expect(await awardEntries(before.double_up.round_id)).toEqual([expect.objectContaining({
+                amount: Number(before.credits.pending_win_amount)
+            })]);
+            expect(pageErrors).toEqual([]);
+        });
+    }
+});
