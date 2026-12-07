@@ -270,15 +270,14 @@ window.CabinetOrchestrator = (function () {
         });
 
         _patch('animateDrainToCredits', function (legacy) {
-            return function patchedAnimateDrainToCredits(amount, startBalance) {
+            return function patchedAnimateDrainToCredits(amount, startBalance, handRank, signal) {
+                const sync = () => {
+                    if (!signal?.aborted) CabinetState.syncFromRuntime();
+                };
                 // Delegate to legacy which calls CabinetPace.collectWin internally.
                 // Do NOT also dispatch COLLECT_WIN — that would double-count the credit drain animation.
                 if (typeof legacy === 'function') {
-                    return legacy.call(this, amount, startBalance).then(() => {
-                        CabinetState.syncFromRuntime();
-                    }).catch(() => {
-                        CabinetState.syncFromRuntime();
-                    });
+                    return legacy.call(this, amount, startBalance, handRank, signal).then(sync).catch(sync);
                 }
 
                 // Fallback: dispatch directly if legacy is unavailable
@@ -290,7 +289,7 @@ window.CabinetOrchestrator = (function () {
                         toCredits: Number(startBalance || 0) + Number(amount || 0),
                         frames: Math.max(24, Math.round((Number(window.GAME_CONFIG?.timing?.countUpMinMs || 3000) / 1000) * 60)),
                         onComplete: function () {
-                            CabinetState.syncFromRuntime();
+                            sync();
                             resolve();
                         }
                     });
@@ -299,13 +298,15 @@ window.CabinetOrchestrator = (function () {
         });
 
         _patch('fetchMachineSession', function (legacy) {
-            return async function patchedFetchMachineSession() {
-                const result = await legacy.call(this);
-                CabinetState.syncFromRuntime({
-                    machineCanCashOut: Boolean(result?.canCashOut),
-                    machineSessionClosed: Boolean(result?.isMachineClosed),
-                    machineCashOutThreshold: Number(result?.cashOutThreshold || 0)
-                });
+            return async function patchedFetchMachineSession(signal) {
+                const result = await legacy.call(this, signal);
+                if (!signal?.aborted) {
+                    CabinetState.syncFromRuntime({
+                        machineCanCashOut: Boolean(result?.canCashOut),
+                        machineSessionClosed: Boolean(result?.isMachineClosed),
+                        machineCashOutThreshold: Number(result?.cashOutThreshold || 0)
+                    });
+                }
                 return result;
             };
         });

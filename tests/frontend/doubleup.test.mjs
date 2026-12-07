@@ -111,16 +111,25 @@ test('a rejected switch releases locks and permits another switch', async () => 
     assert.equal(c.gameState, 'doubleup');
 });
 
-test('orchestrator forwards DU reveal options and does not recurse through button sync', () => {
+test('orchestrator forwards cabinet arguments and only syncs completed, active work', async () => {
+    const session = { canCashOut: true, isMachineClosed: false, cashOutThreshold: 4000 };
     const c = { console, calls: 0, window: null, document: { addEventListener() {}, getElementById: () => null, querySelector: () => null },
         addEventListener() {}, innerWidth: 720, innerHeight: 1280,
+        syncs: [],
         CabinetAudio: {}, CabinetTransition: {},
-        setButtonStates() { c.calls++; }, renderDoubleUpCards(...args) { c.args = args; }
+        setButtonStates() { c.calls++; }, renderDoubleUpCards(...args) { c.args = args; },
+        animateDrainToCredits(...args) { c.drainArgs = args; return Promise.resolve(); },
+        fetchMachineSession(...args) { c.sessionArgs = args; return Promise.resolve(session); }
     };
     c.window = c;
     c.CabinetState = { DEFAULT_LAYOUT: { width: 720, height: 1280 },
         updateLayout() {}, updatePresentation() {}, subscribe(fn) { c.subscriber = fn; },
-        updateMachine() {}, syncFromRuntime() { const s = { machine: {}, presentation: {} }; c.subscriber?.(s); return s; } };
+        updateMachine() {}, syncFromRuntime(overrides) {
+            c.syncs.push(overrides);
+            const snapshot = { machine: {}, presentation: {} };
+            c.subscriber?.(snapshot);
+            return snapshot;
+        } };
     vm.createContext(c);
     vm.runInContext(readFileSync(root + 'cabinet-orchestrator-vnext.js', 'utf8'), c);
     c.CabinetOrchestrator.install();
@@ -129,4 +138,24 @@ test('orchestrator forwards DU reveal options and does not recurse through butto
     const options = { challengerLabel: 'BIG', outcome: 'Win' };
     c.renderDoubleUpCards({}, false, {}, options);
     assert.equal(c.args[3], options);
+
+    const controller = new AbortController();
+    const { signal } = controller;
+    c.syncs.length = 0;
+    const drain = c.animateDrainToCredits(80000, 5000, 'FullHouse', signal);
+    const refresh = c.fetchMachineSession(signal);
+    assert.deepEqual(c.drainArgs, [80000, 5000, 'FullHouse', signal]);
+    assert.deepEqual(c.sessionArgs, [signal]);
+    controller.abort();
+    await drain;
+    assert.equal(await refresh, session);
+    assert.equal(c.syncs.length, 0);
+
+    await c.animateDrainToCredits(80000, 5000);
+    assert.equal(c.syncs.length, 1);
+    assert.equal(await c.fetchMachineSession(), session);
+    assert.equal(c.syncs.length, 2);
+    assert.equal(c.syncs[1].machineCanCashOut, true);
+    assert.equal(c.syncs[1].machineSessionClosed, false);
+    assert.equal(c.syncs[1].machineCashOutThreshold, 4000);
 });

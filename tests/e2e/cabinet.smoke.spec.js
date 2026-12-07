@@ -621,8 +621,14 @@ test.describe('TAKE SCORE departure', () => {
     test.use(touchProfile);
     test.skip(process.env.LUCKY5_BROWSER_FIXTURE !== '1', 'Requires the isolated entropy fixture');
 
-    for (const phase of ['before forwarding', 'after commit', 'during the credit drain']) {
-        test(`leaves ${phase} without carrying state to the next cabinet`, async ({ page }) => {
+    for (const { phase, wrappers = false } of [
+        { phase: 'before forwarding' },
+        { phase: 'after commit' },
+        { phase: 'during the credit drain' },
+        { phase: 'during the credit drain', wrappers: true },
+        { phase: 'during the session fetch', wrappers: true }
+    ]) {
+        test(`${wrappers ? 'installed wrappers: ' : ''}leaves ${phase} without carrying state to the next cabinet`, async ({ page }) => {
             test.slow();
             const { signIn, openMachine, readSnapshot, fundMachine, setHolds, commandResponse,
                 awardEntries } = cabinetFixture(page, 3, 25000);
@@ -630,11 +636,13 @@ test.describe('TAKE SCORE departure', () => {
             const deal = page.locator('#btn-deal');
             const bet = page.locator('#btn-bet');
             const score = page.locator('#btn-take-score');
-            const credits = page.locator('#credits span');
             const pageErrors = [];
             page.on('pageerror', error => pageErrors.push(error.message));
             const leaveCabinet = async (confirm = false) => {
-                await page.locator('#btn-menu').click();
+                // The opt-in input guard blocks the menu key during presentation. Open the panel
+                // through its runtime entry point and exercise the real Back to Lobby button.
+                if (wrappers) await page.evaluate(() => setMenuPanelOpen(true));
+                else await page.locator('#btn-menu').click();
                 await page.locator('#game-back-lobby').click();
                 if (confirm) await page.locator('#admin-modal-btn-confirm').click();
             };
@@ -656,14 +664,46 @@ test.describe('TAKE SCORE departure', () => {
             expect(before.game_state).toBe('double_up');
             expect(Number(before.credits.pending_win_amount)).toBeGreaterThan(0);
             const duringDrain = phase === 'during the credit drain';
+            const duringSession = phase === 'during the session fetch';
+            const initialPending = !duringDrain && !duringSession;
+            const wrapperNames = await page.evaluate(install => {
+                if (install) CabinetOrchestrator.install();
+                return Object.keys(CabinetOrchestrator.originals);
+            }, wrappers);
+            if (wrappers) expect(wrapperNames).toEqual(expect.arrayContaining(['animateDrainToCredits', 'fetchMachineSession']));
+            else expect(wrapperNames).toEqual([]);
             const release = Promise.withResolvers();
             const interceptionFinished = Promise.withResolvers();
             const requests = [];
             let heldRequest;
+            const sessionPath = '**/api/Game/machine/3/session';
+            const holdSession = async route => {
+                if (heldRequest) return route.continue();
+                const response = await route.fetch();
+                expect(response.ok()).toBe(true);
+                expect(Number((await response.json()).data.machineCredits)).toBe(0);
+                heldRequest = route.request();
+                try {
+                    const resume = await release.promise;
+                    if (resume && !heldRequest.failure()) await route.fulfill({ response });
+                } finally {
+                    interceptionFinished.resolve();
+                }
+            };
             const interceptCollection = async route => {
                 const request = route.request();
                 const command = request.postDataJSON();
                 requests.push(command);
+                if (duringSession && command.command_type === 'take_score') {
+                    const response = await route.fetch();
+                    const json = await response.json();
+                    expect(json.data.status).toBe('accepted');
+                    // Select the existing post-collection cash-out path. Collection and cash-out
+                    // still run through the local API with the normal simulated-credit rules.
+                    json.data.action_result.status = 'MachineClosed';
+                    await page.route(sessionPath, holdSession);
+                    return route.fulfill({ response, json });
+                }
                 if (duringDrain || command.command_type !== 'take_score' || heldRequest) return route.continue();
                 const committed = phase === 'after commit' ? await route.fetch() : null;
                 if (committed) expect((await committed.json()).data.status).toBe('accepted');
@@ -680,80 +720,106 @@ test.describe('TAKE SCORE departure', () => {
             if (duringDrain) {
                 await page.evaluate(() => {
                     // Run the first real drain frame and hold the rest until the next cabinet opens.
-                    const { registerHandler, unregisterHandler } = CabinetClock;
-                    CabinetClock.registerHandler = handler => {
-                        CabinetClock.registerHandler = registerHandler;
-                        let first = true;
-                        let active = true;
-                        const held = tick => {
-                            if (!first) return;
-                            first = false;
-                            handler(tick);
+                    const drain = window.animateDrainToCredits;
+                    window.animateDrainToCredits = function (...args) {
+                        window.animateDrainToCredits = drain;
+                        const { registerHandler, unregisterHandler } = CabinetClock;
+                        CabinetClock.registerHandler = handler => {
+                            let first = true;
+                            let active = true;
+                            const held = tick => {
+                                if (!first) return;
+                                first = false;
+                                handler(tick);
+                            };
+                            CabinetClock.unregisterHandler = current => {
+                                if (current !== handler) return unregisterHandler(current);
+                                active = false;
+                                unregisterHandler(held);
+                                CabinetClock.unregisterHandler = unregisterHandler;
+                            };
+                            registerHandler(held);
+                            window.heldDrainIsActive = () => active;
+                            window.finishHeldDrain = () => {
+                                const startTick = CabinetClock.getTickCount();
+                                for (let frame = 0; active && frame <= CabinetClock.msToTicks(T.countUpMaxMs); frame++) {
+                                    handler(startTick + frame);
+                                }
+                            };
                         };
-                        CabinetClock.unregisterHandler = current => {
-                            if (current !== handler) return unregisterHandler(current);
-                            active = false;
-                            unregisterHandler(held);
-                            CabinetClock.unregisterHandler = unregisterHandler;
-                        };
-                        registerHandler(held);
-                        window.finishHeldDrain = () => {
-                            const startTick = CabinetClock.getTickCount();
-                            for (let frame = 0; active && frame <= CabinetClock.msToTicks(T.countUpMaxMs); frame++) {
-                                handler(startTick + frame);
-                            }
-                        };
+                        try { return drain.apply(this, args); }
+                        finally { CabinetClock.registerHandler = registerHandler; }
                     };
                 });
             }
 
             await page.route(cabinetCommandPath, interceptCollection);
+            const nextCabinetState = async () => {
+                const [snapshot, display] = await Promise.all([
+                    readSnapshot(1),
+                    page.evaluate(() => ({
+                        selectedMachine: Number(sessionStorage.getItem('lucky5_machineId')),
+                        displayedCredits: document.querySelector('#credits span').textContent
+                    }))
+                ]);
+                return { ...display, serverCredits: Number(snapshot.credits.machine_credits),
+                    serverState: snapshot.game_state, serverVersion: snapshot.state_version };
+            };
+            const expectedNextCabinet = { selectedMachine: 1, displayedCredits: '0', serverCredits: 0,
+                serverState: 'idle', serverVersion: expect.any(Number) };
             let original;
             try {
                 await score.click();
                 if (duringDrain) {
                     await expect(page.locator('#game-message')).toHaveText('COLLECTING...');
+                    expect(await page.evaluate(() => window.heldDrainIsActive())).toBe(true);
                 } else {
                     await expect.poll(() => Boolean(heldRequest)).toBe(true);
                 }
                 original = requests[0];
                 expect(original).toMatchObject({ command_type: 'take_score', machine_id: 3 });
-                expect(await pendingScore()).toEqual(duringDrain ? null : original);
+                expect(await pendingScore()).toEqual(initialPending ? original : null);
                 await expect(score).toBeDisabled();
                 await expect(deal).toBeDisabled();
-                await expect(bet).toBeDisabled();
+                if (duringSession) expect(await page.evaluate(() => CabinetState.get().presentation.locked)).toBe(true);
+                else await expect(bet).toBeDisabled();
 
-                await leaveCabinet(!duringDrain);
+                await leaveCabinet(initialPending);
                 await expect.poll(async () => ({ lobbyVisible: await lobby.isVisible(), pageErrors }))
                     .toEqual({ lobbyVisible: true, pageErrors: [] });
                 if (!duringDrain) await expect.poll(() => heldRequest.failure()?.errorText).toBeTruthy();
 
                 await openMachine(1);
                 await expect(bet).toBeEnabled();
-                await expect(credits).toHaveText('0');
-                expect(await page.evaluate(() => sessionStorage.getItem('lucky5_machineId'))).toBe('1');
-                if (duringDrain) await page.evaluate(() => window.finishHeldDrain());
-                else release.resolve(true);
-                const next = await readSnapshot(1);
-                expect(next.game_state).toBe('idle');
-                expect(Number(next.credits.machine_credits)).toBe(0);
-                await expect(credits).toHaveText('0');
+                await expect.poll(nextCabinetState).toEqual(expectedNextCabinet);
+                if (duringDrain) {
+                    const outgoingDrainActive = await page.evaluate(() => {
+                        const active = window.heldDrainIsActive();
+                        window.finishHeldDrain();
+                        return active;
+                    });
+                    expect.soft(outgoingDrainActive, 'outgoing drain remains registered after departure').toBe(false);
+                } else release.resolve(true);
+                expect(await nextCabinetState()).toEqual(expectedNextCabinet);
                 await expect(deal).toBeDisabled();
                 await expect(bet).toBeEnabled();
                 await expect(page.locator('#paytable').getByRole('status')).toBeEmpty();
                 await expect(page.locator('#game-message')).toHaveText('CASH IN FROM MENU');
                 expect(await page.evaluate(() => CabinetState.get().presentation.locked)).toBe(false);
-                expect(requests).toEqual([original]);
-                expect(await pendingScore()).toEqual(duringDrain ? null : original);
+                if (duringSession) {
+                    expect(requests).toEqual([original, expect.objectContaining({ command_type: 'cash_out', machine_id: 3 })]);
+                } else expect(requests).toEqual([original]);
+                expect(await pendingScore()).toEqual(initialPending ? original : null);
             } finally {
                 release.resolve(false);
                 if (heldRequest) await interceptionFinished.promise;
+                if (duringSession) await page.unroute(sessionPath, holdSession);
                 await page.unroute(cabinetCommandPath, interceptCollection);
             }
 
             await leaveCabinet();
             await expect(lobby).toBeVisible();
-            if (!duringDrain) {
+            if (initialPending) {
                 const replayed = commandResponse('take_score');
                 await openMachine(3);
                 const response = await replayed;
@@ -763,7 +829,7 @@ test.describe('TAKE SCORE departure', () => {
                 else if (replay.accepted) expect(replay.action_result.currentAmount).toBe(0);
                 await expect.poll(pendingScore).toBeNull();
                 await expect(bet).toBeEnabled();
-                await expect(credits).toHaveText('0');
+                await expect(page.locator('#credits span')).toHaveText('0');
                 await expect(deal).toBeDisabled();
                 await leaveCabinet();
                 await expect(lobby).toBeVisible();
