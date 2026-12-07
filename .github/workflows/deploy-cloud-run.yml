@@ -92,7 +92,7 @@ jobs:
         run: python3 tools/agents/deploy_scope.py "$BEFORE" "$AFTER" >> "$GITHUB_OUTPUT"
 
       - name: Setup .NET ${{ env.DOTNET_VERSION }}
-        uses: actions/setup-dotnet@v6
+        uses: actions/setup-dotnet@v6.1.0
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
