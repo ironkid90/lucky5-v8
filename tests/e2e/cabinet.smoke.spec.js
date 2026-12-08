@@ -1017,6 +1017,7 @@ test.describe('TAKE SCORE departure', () => {
 
 test.describe('Cabinet keyboard focus', () => {
     test.skip(process.env.LUCKY5_BROWSER_FIXTURE !== '1', 'Requires the isolated funded fixture');
+    test.use({ baseURL: 'http://127.0.0.1:5075' });
 
     test('keeps Leave Game confirmation and pending departure from sending a HOLD', async ({ page }) => {
         const { signIn, openMachine, fundMachine, readSnapshot } = cabinetFixture(page, 2, 650);
