@@ -1911,17 +1911,6 @@ function renderCards(cardData, animate) {
         slot.appendChild(cardImg);
         slot.appendChild(badge);
 
-        slot.addEventListener('click', () => {
-            const buttonId = `cab-hold-${i}`;
-            if (window.CabinetInput) {
-                window.CabinetInput.trigger(buttonId, () => {
-                    // Card click does NOT cycle jackpot rank (only physical hold button does)
-                    toggleHold(i);
-                });
-            } else {
-                toggleHold(i);
-            }
-        });
         area.appendChild(slot);
     }
 }
@@ -1931,7 +1920,7 @@ function flashWinCards() {
 }
 
 async function toggleHold(index) {
-    if (_actionLock || jackpotDrainActive || _cabinetCommandBusy || _stageAnimations > 0 || gameState !== 'hold') return;
+    if (gameState !== 'hold' || cabinetInputsLocked()) return;
     playPress();
     const next = new Set(holdIndexes);
     if (!next.delete(index)) next.add(index);
@@ -1955,6 +1944,50 @@ function idleStakePrompt() {
     return repeatStake > 0 ? 'PRESS DEAL TO REPEAT' : 'PLACE YOUR BET';
 }
 
+function cabinetInputsLocked() {
+    return takeScoreAnimating || window.takeScoreRecovery || isSpectatorMode || _cabinetCommandBusy
+        || betRampRunning || _stageAnimations > 0 || _actionLock || jackpotDrainActive;
+}
+
+function updateCardHoldControls(locked) {
+    $$('#card-area .card-slot').forEach(slot => {
+        const index = Number(slot.dataset.slot);
+        const code = cards[index]?.code;
+        if (gameState !== 'hold' || isSpectatorMode || !code) {
+            ['role', 'tabindex', 'aria-disabled', 'aria-pressed', 'aria-label'].forEach(attr => slot.removeAttribute(attr));
+            return;
+        }
+
+        const suit = { C: 'clubs', D: 'diamonds', H: 'hearts', S: 'spades' }[code.slice(-1)];
+        const rankCode = code.slice(0, -1);
+        const rank = { A: 'ace', K: 'king', Q: 'queen', J: 'jack', T: '10' }[rankCode] || rankCode;
+        slot.setAttribute('role', 'button');
+        slot.tabIndex = locked ? -1 : 0;
+        slot.setAttribute('aria-disabled', String(Boolean(locked)));
+        slot.setAttribute('aria-pressed', String(holdIndexes.has(index)));
+        slot.setAttribute('aria-label', `Hold card ${index + 1}, ${rank} of ${suit}`);
+    });
+}
+
+function activateCardHold(event) {
+    const slot = event.target.closest('.card-slot[role="button"]');
+    if (!slot) return;
+    if (event.type === 'keydown') {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        if (event.repeat) return;
+    }
+    if (gameState !== 'hold' || cabinetInputsLocked()) return;
+
+    const index = Number(slot.dataset.slot);
+    const activeRoundId = roundId;
+    const activate = () => {
+        if (slot.isConnected && activeRoundId === roundId) toggleHold(index);
+    };
+    if (window.CabinetInput) window.CabinetInput.trigger(`cab-hold-${index}`, activate);
+    else activate();
+}
+
 function setButtonStates() {
     const betBtn = $('#btn-bet');
     const dealBtn = $('#btn-deal');
@@ -1965,7 +1998,9 @@ function setButtonStates() {
     const takeScoreBtn = $('#btn-take-score');
     const takeHalfBtn = $('#btn-take-half');
 
-    if (takeScoreAnimating || window.takeScoreRecovery || isSpectatorMode || _cabinetCommandBusy || betRampRunning || _stageAnimations > 0 || _actionLock || jackpotDrainActive) {
+    const locked = cabinetInputsLocked();
+    updateCardHoldControls(locked);
+    if (locked) {
         betBtn.disabled = true;
         dealBtn.disabled = true;
         cancelBtn.disabled = true;
@@ -4946,6 +4981,7 @@ async function enterLobbyAfterLogin(profileData) {
 
 async function initGame(options = {}) {
     const { allowLobbyFallback = false } = options;
+    isSpectatorMode = Boolean(options.isSpectator);
     // Reset per-machine state/version trackers so a newly joined machine is not
     // blocked by stale high-water marks carried over from a previous machine.
     clientStateVersion = 0;
@@ -5026,7 +5062,6 @@ async function initGame(options = {}) {
         }
 
         await setupSignalR();
-        isSpectatorMode = !!options.isSpectator;
         if (isSpectatorMode) {
             await joinMachineAsSpectator(machineId);
             setButtonStates();
@@ -5193,6 +5228,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (gameState === 'doubleup') duTakeHalf();
         else mainTakeHalf();
     });
+
+    const cardArea = $('#card-area');
+    cardArea.addEventListener('click', activateCardHold);
+    cardArea.addEventListener('keydown', activateCardHold);
 
     $$('.cab-hold').forEach(btn => {
         btn.addEventListener('click', () => {
