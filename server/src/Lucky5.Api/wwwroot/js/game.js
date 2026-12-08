@@ -58,6 +58,8 @@ let reservationExpiresUtc = null;
 let _cabinetCommandBusy = false;
 let cabinetSessionId = null;
 let _pendingCabinetCommand = null;
+let holdInputRecovery = null;
+let holdNeedsSnapshot = false;
 let _deferredCabinetSnapshot = null;
 
 let GAME_RULES = {
@@ -706,6 +708,7 @@ function resetGameRuntimeState({ clearSelection = false } = {}) {
     cabinetSessionId = null;
     _lastAppliedStateVersion = 0;
     _pendingCabinetCommand = null;
+    holdNeedsSnapshot = false;
     _deferredCabinetSnapshot = null;
     syncStakeReservation({ reservedStake: 0 });
     _discardDeferredServerSnapshot();
@@ -826,6 +829,11 @@ function pendingCommandStorageKey() {
     return `lucky5_command:${currentUsername}:${machineId}`;
 }
 
+function readPendingCabinetCommand() {
+    const stored = sessionStorage.getItem(pendingCommandStorageKey());
+    return _pendingCabinetCommand || (stored ? JSON.parse(stored) : null);
+}
+
 function savePendingCabinetCommand(command) {
     _pendingCabinetCommand = command;
     // Persist before sending, so a reload retries the exact same transaction.
@@ -844,13 +852,12 @@ function cabinetCommandFailureMessage(error, fallback) {
 
 async function submitCabinetCommand(commandType, payload, retryOnStale = false, includeResult = false, signal) {
     if (_cabinetCommandBusy) throw new Error('COMMAND IN PROGRESS');
-    const stored = sessionStorage.getItem(pendingCommandStorageKey());
-    const pending = _pendingCabinetCommand || (stored ? JSON.parse(stored) : null);
+    const pending = readPendingCabinetCommand();
     if (window.takeScoreRecovery && !pending) throw new Error('SYNCING CABINET');
     if (pending && (pending.machine_id !== machineId || pending.command_type !== commandType)) {
         throw new Error('RECOVER PENDING COMMAND BEFORE CONTINUING');
     }
-    const replayingScore = pending?.command_type === 'take_score';
+    const reconcileReplay = pending?.command_type === 'take_score' || pending?.command_type === 'hold';
     const id = pending?.command_id || crypto.randomUUID();
     const command = pending || {
         message_type: 'cabinet_command', schema_version: 'cabinet.v1', command_id: id,
@@ -868,10 +875,10 @@ async function submitCabinetCommand(commandType, payload, retryOnStale = false, 
         signal?.throwIfAborted();
         if (!result || typeof result.accepted !== 'boolean' || (result.accepted && !result.snapshot)) throw new Error('Incomplete command acknowledgement');
         savePendingCabinetCommand(null);
-        if (!replayingScore && result.snapshot && (!includeResult || !result.accepted)) applyCabinetSnapshot(result.snapshot);
+        if (!reconcileReplay && result.snapshot && (!includeResult || !result.accepted)) applyCabinetSnapshot(result.snapshot);
         if (!result.accepted) throw Object.assign(new Error(cabinetCommandFailureMessage({ data: result }, commandType + ' rejected')), { definitive: true, data: result });
-        // TAKE SCORE replays confirm the command and establish a version floor for the next fresh read.
-        if (includeResult || replayingScore) _noteAppliedStateVersion(result);
+        // A replay can return a historical receipt. Use it as a version floor for the fresh read.
+        if (includeResult || reconcileReplay) _noteAppliedStateVersion(result);
         return includeResult ? result : result.snapshot;
     } catch (error) {
         signal?.throwIfAborted();
@@ -880,7 +887,7 @@ async function submitCabinetCommand(commandType, payload, retryOnStale = false, 
         if (rejection?.accepted === false || error.definitive) {
             savePendingCabinetCommand(null);
             if (rejection?.snapshot) {
-                if (replayingScore) _noteAppliedStateVersion(rejection.snapshot);
+                if (reconcileReplay) _noteAppliedStateVersion(rejection.snapshot);
                 else applyCabinetSnapshot(rejection.snapshot);
             }
             const status = String(rejection?.status || rejection?.Status || '').toLowerCase();
@@ -911,10 +918,9 @@ async function playCabinetAction(commandType, payload, includeSnapshot = false, 
 }
 
 async function recoverPendingCabinetCommand(signal) {
-    const collection = window.takeScoreAction ?? window.takeScoreRecovery;
-    if (!signal && collection) return collection.request;
-    const stored = sessionStorage.getItem(pendingCommandStorageKey());
-    const pending = _pendingCabinetCommand || (stored ? JSON.parse(stored) : null);
+    const recovery = window.takeScoreAction ?? window.takeScoreRecovery ?? holdInputRecovery;
+    if (!signal && recovery) return recovery.request;
+    const pending = readPendingCabinetCommand();
     if (pending) {
         try { await submitCabinetCommand(pending.command_type, pending.payload, false, false, signal); }
         catch (error) { if (_pendingCabinetCommand) throw error; }
@@ -1152,9 +1158,10 @@ async function fetchActiveRoundState() {
 // switches remaining. This is the single recovery path used after reconnect,
 // ensuring DU state is never lost (previously the fallback only fetched the
 // active round, which could miss DU state).
-async function fetchAndRestoreFromSnapshot() {
-    await recoverPendingCabinetCommand();
-    const snapshot = await fetchCabinetSnapshot();
+async function fetchAndRestoreFromSnapshot(signal) {
+    await recoverPendingCabinetCommand(signal);
+    const snapshot = await fetchCabinetSnapshot(signal);
+    signal?.throwIfAborted();
     return receiveCabinetSnapshot(snapshot);
 }
 
@@ -1164,6 +1171,33 @@ async function fetchCabinetSnapshot(signal) {
     }
 
     return await apiCall('GET', getMachineCabinetSnapshotPath(), undefined, signal);
+}
+
+function needsHoldRecovery() {
+    return holdNeedsSnapshot || readPendingCabinetCommand()?.command_type === 'hold';
+}
+
+async function recoverHoldBeforeInput() {
+    const originalRound = roundId;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]);
+    const recovery = { controller, request: null };
+    holdInputRecovery = recovery;
+    // A receipt can clear the pending command before a fresh read succeeds.
+    holdNeedsSnapshot = true;
+    setButtonStates();
+    try {
+        recovery.request = fetchAndRestoreFromSnapshot(signal);
+        if (!await recovery.request) throw new Error('Missing current cabinet snapshot');
+        holdNeedsSnapshot = false;
+        return gameState === 'hold' && roundId === originalRound;
+    } catch {
+        if (!controller.signal.aborted) showMessage('SYNCING CABINET - TRY AGAIN', 'lose');
+        return false;
+    } finally {
+        holdInputRecovery = null;
+        setButtonStates();
+    }
 }
 
 async function cashInMachine(amount) {
@@ -1922,11 +1956,11 @@ function flashWinCards() {
 }
 
 async function toggleHold(index) {
-    if (gameState !== 'hold' || cabinetInputsLocked()) return;
-    playPress();
-    const next = new Set(holdIndexes);
-    if (!next.delete(index)) next.add(index);
-    await setConfirmedHolds(next);
+    await setConfirmedHolds(() => {
+        const next = new Set(holdIndexes);
+        if (!next.delete(index)) next.add(index);
+        return next;
+    });
 }
 
 function cycleJackpotRank() {
@@ -1947,7 +1981,7 @@ function idleStakePrompt() {
 }
 
 function cabinetInputsLocked() {
-    return cabinetModalOpen || cabinetDeparturePending
+    return cabinetModalOpen || cabinetDeparturePending || holdInputRecovery
         || takeScoreAnimating || window.takeScoreRecovery || isSpectatorMode || _cabinetCommandBusy
         || betRampRunning || _stageAnimations > 0 || _actionLock || jackpotDrainActive;
 }
@@ -1955,20 +1989,27 @@ function cabinetInputsLocked() {
 function updateCardHoldControls(locked) {
     $$('#card-area .card-slot').forEach(slot => {
         const index = Number(slot.dataset.slot);
-        const code = cards[index]?.code;
+        const code = cards[index]?.code?.toUpperCase();
         if (gameState !== 'hold' || isSpectatorMode || !code) {
             ['role', 'tabindex', 'aria-disabled', 'aria-pressed', 'aria-label'].forEach(attr => slot.removeAttribute(attr));
             return;
         }
 
-        const suit = { C: 'clubs', D: 'diamonds', H: 'hearts', S: 'spades' }[code.slice(-1)];
-        const rankCode = code.slice(0, -1);
-        const rank = { A: 'ace', K: 'king', Q: 'queen', J: 'jack', T: '10' }[rankCode] || rankCode;
+        const face = /^(10|[2-9TJQKA])([CDHS])$/.exec(code);
+        let label = `Hold card ${index + 1}`;
+        if (face) {
+            const [, rankCode, suitCode] = face;
+            const rank = { A: 'ace', K: 'king', Q: 'queen', J: 'jack', T: '10' }[rankCode] || rankCode;
+            const suit = { C: 'clubs', D: 'diamonds', H: 'hearts', S: 'spades' }[suitCode];
+            label += `, ${rank} of ${suit}`;
+        } else if (code === 'JOKERW') {
+            label += ', joker';
+        }
         slot.setAttribute('role', 'button');
         slot.tabIndex = locked ? -1 : 0;
         slot.setAttribute('aria-disabled', String(Boolean(locked)));
         slot.setAttribute('aria-pressed', String(holdIndexes.has(index)));
-        slot.setAttribute('aria-label', `Hold card ${index + 1}, ${rank} of ${suit}`);
+        slot.setAttribute('aria-label', label);
     });
 }
 
@@ -2436,7 +2477,7 @@ function restoreRoundFromSnapshot(snapshot) {
         updateWinAmountDisplay(0);
         showMessage('ROUND RESTORED - DRAW OR ADJUST');
         setButtonStates();
-        if (focusedCard && !focusedCard.isConnected && !cabinetInputsLocked()) {
+        if (focusedCard && !focusedCard.isConnected && !cabinetModalOpen && !cabinetDeparturePending && !isSpectatorMode) {
             $(`#card-area .card-slot[data-slot="${focusedCard.dataset.slot}"]`)?.focus({ preventScroll: true });
         }
         return;
@@ -2499,8 +2540,10 @@ function restoreRoundFromSnapshot(snapshot) {
 
 // ── 9. ACTIONS ───────────────────────────────────────────────────────────
 async function doDeal() {
-    if (_actionLock || jackpotDrainActive || _cabinetCommandBusy || betRampRunning || _stageAnimations > 0) return;
-    if (_pendingCabinetCommand || sessionStorage.getItem(pendingCommandStorageKey())) {
+    if (cabinetInputsLocked()) return;
+    if (needsHoldRecovery()) {
+        if (!await recoverHoldBeforeInput() || cabinetInputsLocked()) return;
+    } else if (readPendingCabinetCommand()) {
         try {
             await recoverPendingCabinetCommand();
             await fetchAndRestoreFromSnapshot();
@@ -2732,19 +2775,21 @@ async function doDeal() {
 async function cancelHold() {
     if (cabinetInputsLocked()) return;
     if (gameState === 'idle') return cancelStakeReservation();
-    if (gameState !== 'hold') return;
-    playPress();
-    await setConfirmedHolds(new Set());
+    await setConfirmedHolds(() => new Set());
 }
 
-async function setConfirmedHolds(next) {
+async function setConfirmedHolds(buildMask) {
+    if (gameState !== 'hold' || cabinetInputsLocked()) return;
+    if (needsHoldRecovery() && (!await recoverHoldBeforeInput() || cabinetInputsLocked())) return;
+    playPress();
     try {
         const snapshot = await submitCabinetCommand('hold', {
             round_id: roundId,
-            hold_indexes: Array.from(next)
+            hold_indexes: Array.from(buildMask())
         });
         receiveCabinetSnapshot(snapshot);
     } catch (error) {
+        if (error.definitive && error.data?.snapshot) receiveCabinetSnapshot(error.data.snapshot);
         showMessage(error.message, 'lose');
     }
 }
@@ -4982,6 +5027,11 @@ async function runCabinetDeparture(action) {
     cabinet.inert = true;
     setButtonStates();
     try {
+        const recovery = holdInputRecovery;
+        if (recovery) {
+            recovery.controller.abort();
+            await recovery.request?.catch(() => {});
+        }
         await action();
     } finally {
         cabinetDeparturePending = false;
