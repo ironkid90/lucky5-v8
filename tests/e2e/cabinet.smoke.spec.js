@@ -787,7 +787,7 @@ for (const scenario of [
 }
 
 test.describe('TAKE SCORE departure', () => {
-    test.use(touchProfile);
+    test.use({ ...touchProfile, baseURL: 'http://127.0.0.1:5076' });
     test.skip(process.env.LUCKY5_BROWSER_FIXTURE !== '1', 'Requires the isolated entropy fixture');
 
     for (const { phase, wrappers = false } of [
@@ -817,6 +817,9 @@ test.describe('TAKE SCORE departure', () => {
             };
             const pendingScore = () => page.evaluate(() => JSON.parse(sessionStorage.getItem('lucky5_command:tester:3')));
             await signIn();
+            const nextCabinetBefore = await readSnapshot(1);
+            expect(nextCabinetBefore.game_state).toBe('idle');
+            expect(Number(nextCabinetBefore.credits.machine_credits)).toBe(0);
             await openMachine(3);
             await expect(bet).toBeEnabled();
             await fundMachine();
