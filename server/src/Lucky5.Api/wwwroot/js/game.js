@@ -857,7 +857,11 @@ async function submitCabinetCommand(commandType, payload, retryOnStale = false, 
     if (pending && (pending.machine_id !== machineId || pending.command_type !== commandType)) {
         throw new Error('RECOVER PENDING COMMAND BEFORE CONTINUING');
     }
-    const reconcileReplay = pending?.command_type === 'take_score' || pending?.command_type === 'hold';
+    const replayingHold = pending?.command_type === 'hold';
+    const reconcileReplay = pending?.command_type === 'take_score' || replayingHold;
+    // Reconnect and startup can replay a HOLD outside the input recovery path.
+    // Its receipt confirms the write, while the hand still needs a current snapshot.
+    if (replayingHold) holdNeedsSnapshot = true;
     const id = pending?.command_id || crypto.randomUUID();
     const command = pending || {
         message_type: 'cabinet_command', schema_version: 'cabinet.v1', command_id: id,
@@ -1159,10 +1163,18 @@ async function fetchActiveRoundState() {
 // ensuring DU state is never lost (previously the fallback only fetched the
 // active round, which could miss DU state).
 async function fetchAndRestoreFromSnapshot(signal) {
+    const requestedMachine = machineId;
     await recoverPendingCabinetCommand(signal);
+    if (machineId !== requestedMachine) return false;
     const snapshot = await fetchCabinetSnapshot(signal);
     signal?.throwIfAborted();
-    return receiveCabinetSnapshot(snapshot);
+    return machineId === requestedMachine && applyFreshCabinetSnapshot(snapshot);
+}
+
+function applyFreshCabinetSnapshot(snapshot) {
+    if (!receiveCabinetSnapshot(snapshot)) return false;
+    holdNeedsSnapshot = false;
+    return true;
 }
 
 async function fetchCabinetSnapshot(signal) {
@@ -1183,13 +1195,10 @@ async function recoverHoldBeforeInput() {
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]);
     const recovery = { controller, request: null };
     holdInputRecovery = recovery;
-    // A receipt can clear the pending command before a fresh read succeeds.
-    holdNeedsSnapshot = true;
     setButtonStates();
     try {
         recovery.request = fetchAndRestoreFromSnapshot(signal);
         if (!await recovery.request) throw new Error('Missing current cabinet snapshot');
-        holdNeedsSnapshot = false;
         return gameState === 'hold' && roundId === originalRound;
     } catch {
         if (!controller.signal.aborted) showMessage('SYNCING CABINET - TRY AGAIN', 'lose');
@@ -5132,15 +5141,15 @@ async function initGame(options = {}) {
                 updateJackpotDisplay(machineState.jackpots);
             }
 
-            applyCabinetSnapshot(cabinetSnapshot);
+            if (!holdNeedsSnapshot) applyCabinetSnapshot(cabinetSnapshot);
         } catch (e) {}
 
-        const activeRound = await fetchActiveRoundState();
-        const cabinetRoundSnapshot = buildRoundSnapshotFromCabinetSnapshot(cabinetSnapshot);
-        const roundSnapshot = activeRound || cabinetRoundSnapshot;
+        const reconciledHold = holdNeedsSnapshot && applyFreshCabinetSnapshot(cabinetSnapshot);
+        const roundSnapshot = reconciledHold ? null : (await fetchActiveRoundState())
+            || (holdNeedsSnapshot ? null : buildRoundSnapshotFromCabinetSnapshot(cabinetSnapshot));
         if (roundSnapshot) {
             restoreRoundFromSnapshot(roundSnapshot);
-        } else {
+        } else if (!reconciledHold) {
             if (allowLobbyFallback && !hasRecoverableMachineSession(session, cabinetSnapshot)) {
                 resetGameRuntimeState({ clearSelection: true });
                 await showLobby();
@@ -5149,7 +5158,7 @@ async function initGame(options = {}) {
             gameState = 'idle';
             jackpotRankArmed = false;
             window.jackpotRankArmed = false;
-            const snapshotState = applyCabinetSnapshot(cabinetSnapshot);
+            const snapshotState = holdNeedsSnapshot ? null : applyCabinetSnapshot(cabinetSnapshot);
             refreshIdleMachineState(snapshotState?.message || null);
         }
 

@@ -16,8 +16,8 @@ function browserFixture(port) {
 module.exports = defineConfig({
     testDir: '../../tests/e2e',
     outputDir: '../../artifacts/playwright',
-    // Keep the keyboard login window and the departure balance baseline separate from the main journeys.
-    webServer: fixture ? [browserFixture(5070), browserFixture(5075), browserFixture(5076)] : undefined,
+    // Give the funded test groups independent balance history and login windows.
+    webServer: fixture ? [browserFixture(5070), browserFixture(5075), browserFixture(5076), browserFixture(5077)] : undefined,
     use: {
         baseURL: url,
         trace: 'retain-on-failure',

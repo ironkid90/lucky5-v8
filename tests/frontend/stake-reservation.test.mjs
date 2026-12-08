@@ -50,7 +50,7 @@ function runtime() {
     c.window = c;
     vm.createContext(c);
     vm.runInContext(['syncStakeReservation', 'pendingCommandStorageKey', 'readPendingCabinetCommand', 'savePendingCabinetCommand', 'submitCabinetCommand',
-        'recoverPendingCabinetCommand', 'applyCabinetSnapshot', 'receiveCabinetSnapshot', 'fetchAndRestoreFromSnapshot',
+        'recoverPendingCabinetCommand', 'applyCabinetSnapshot', 'receiveCabinetSnapshot', 'fetchAndRestoreFromSnapshot', 'applyFreshCabinetSnapshot',
         'cabinetInputsLocked', 'needsHoldRecovery', 'cancelStakeReservation', 'doBet', 'doDeal', 'leaveMachine'].map(declaration).join('\n'), c);
     return c;
 }
