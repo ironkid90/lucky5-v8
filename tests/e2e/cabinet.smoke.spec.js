@@ -28,7 +28,9 @@ function cabinetFixture(page, defaultMachine, defaultFunding) {
     const fundMachine = async (machine = defaultMachine, amount = defaultFunding) => {
         await page.locator('#btn-menu').click();
         await page.locator('#btn-cash-in').click();
-        await page.locator('#admin-modal-inputs input').fill(String(amount));
+        const input = page.locator('#admin-modal-inputs input');
+        await expect(input).toBeFocused();
+        await input.fill(String(amount));
         await page.locator('#admin-modal-btn-confirm').click();
         await expect.poll(async () => Number((await readSnapshot(machine)).credits.machine_credits)).toBe(amount);
     };
@@ -1011,4 +1013,134 @@ test.describe('TAKE SCORE departure', () => {
             expect(pageErrors).toEqual([]);
         });
     }
+});
+
+test.describe('Cabinet keyboard focus', () => {
+    test.skip(process.env.LUCKY5_BROWSER_FIXTURE !== '1', 'Requires the isolated funded fixture');
+
+    test('keeps Leave Game confirmation and pending departure from sending a HOLD', async ({ page }) => {
+        const { signIn, openMachine, fundMachine, readSnapshot } = cabinetFixture(page, 2, 650);
+        const menu = page.getByRole('button', { name: 'Menu', exact: true });
+        const back = page.locator('#game-back-lobby');
+        const modal = page.locator('#admin-modal-container');
+        const yes = modal.locator('#admin-modal-btn-confirm');
+        const no = modal.locator('#admin-modal-btn-cancel');
+        const holdKey = page.locator('.cab-hold[data-index="0"]');
+        const holdRequests = [];
+        const pageErrors = [];
+        page.on('pageerror', error => pageErrors.push(error.message));
+        page.on('request', request => {
+            if (request.method() !== 'POST' || !request.url().toLowerCase().endsWith('/api/game/cabinet/command')) return;
+            const command = request.postDataJSON();
+            if (command.command_type === 'hold') holdRequests.push(command);
+        });
+        const openLeave = async () => {
+            await menu.click();
+            await back.click();
+            await expect(yes).toBeFocused();
+        };
+
+        await signIn('admin', 'admin123');
+        await openMachine(2);
+        await fundMachine();
+        await page.locator('#btn-bet').click();
+        await page.locator('#btn-deal').click();
+        const card = page.getByRole('button', { name: /^Hold card 1, / });
+        await expect(card).toBeEnabled({ timeout: 15000 });
+        const before = await readSnapshot();
+
+        const reset = page.locator('#btn-reset-machine');
+        await menu.click();
+        await reset.click();
+        await expect(yes).toBeFocused();
+        await expect(holdKey).toBeDisabled();
+        await expect(card).toBeDisabled();
+        await card.evaluate(element => element.focus());
+        await expect(yes).toBeFocused();
+        await page.keyboard.press('Escape');
+        await expect(modal).toBeHidden();
+        await expect(reset).toBeFocused();
+        await page.locator('#btn-close-menu').click();
+
+        await openLeave();
+        await expect(modal).toHaveRole('dialog');
+        await expect(holdKey).toBeDisabled();
+        await page.keyboard.press('Shift+Tab');
+        await expect(no).toBeFocused();
+        await page.keyboard.press('Shift+Tab');
+        await expect(yes).toBeFocused();
+        await page.keyboard.press('Tab');
+        await expect(no).toBeFocused();
+        await page.keyboard.press('Enter');
+        await expect(modal).toBeHidden();
+        await expect(menu).toBeFocused();
+        await expect(card).toBeEnabled();
+
+        await openLeave();
+        await modal.locator('#admin-modal-message').click();
+        await page.keyboard.press('Escape');
+        await expect(modal).toBeHidden();
+        await expect(menu).toBeFocused();
+        await expect(holdKey).toBeEnabled();
+
+        const departure = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        const snapshotPath = '**/api/Game/machine/2/cabinet-snapshot';
+        await openLeave();
+        await page.route(snapshotPath, async route => {
+            const response = await route.fetch();
+            departure.resolve();
+            await release.promise;
+            await route.fulfill({ response });
+        }, { times: 1 });
+        try {
+            await page.keyboard.press('Tab');
+            await page.keyboard.press('Tab');
+            await expect(yes).toBeFocused();
+            await page.keyboard.press('Enter');
+            await departure.promise;
+            await expect(modal).toBeHidden();
+            await expect(page.locator('#game-screen.active')).toBeVisible();
+            await expect(holdKey).toBeDisabled();
+            await page.keyboard.press('Tab');
+            await page.keyboard.press('Enter');
+            await page.keyboard.press('Space');
+            const pending = await readSnapshot();
+            expect(pending.state_version).toBe(before.state_version);
+            expect(pending.hand.held_indexes).toEqual(before.hand.held_indexes);
+            expect(holdRequests).toEqual([]);
+        } finally {
+            release.resolve();
+        }
+        await expect(page.locator('#lobby-screen.active')).toBeVisible();
+        expect(holdRequests).toEqual([]);
+        expect(pageErrors).toEqual([]);
+    });
+
+    test('retains the focused fallback card across confirmed HOLD snapshots', async ({ page }) => {
+        const { signIn, openMachine, fundMachine, readSnapshot, commandResponse } = cabinetFixture(page, 1, 2650);
+        await signIn('admin', 'admin123');
+        await openMachine(1);
+        await fundMachine();
+        await page.evaluate(() => {
+            const config = window.GAME_CONFIG;
+            window.GAME_CONFIG = { ...config, features: { ...config.features, enableCabinetStage: false } };
+        });
+        await page.locator('#btn-bet').click();
+        await page.locator('#btn-deal').click();
+        const card = page.getByRole('button', { name: /^Hold card 1, / });
+        await expect(card).toBeEnabled({ timeout: 15000 });
+        await expect(card.locator('img[alt="card"]')).toBeVisible();
+        await card.focus();
+        for (const key of ['Enter', 'Space']) {
+            const before = await readSnapshot();
+            const held = commandResponse('hold');
+            await page.keyboard.press(key);
+            const receipt = (await (await held).json()).data;
+            expect(receipt.accepted).toBe(true);
+            expect(receipt.snapshot.hand.round_id).toBe(before.hand.round_id);
+            expect(receipt.snapshot.state_version).toBe(before.state_version + 1);
+            await expect(card).toBeFocused();
+        }
+    });
 });

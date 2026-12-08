@@ -137,6 +137,8 @@ let duCallToken = null;
 let clientStateVersion = 0;
 let clientSequenceNumber = 0;
 let isSpectatorMode = false;
+let cabinetModalOpen = false;
+let cabinetDeparturePending = false;
 let heartbeatInterval = null;
 let lastNetworkError = null;
 let isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
@@ -1928,7 +1930,7 @@ async function toggleHold(index) {
 }
 
 function cycleJackpotRank() {
-    if (_actionLock || jackpotDrainActive || !canAdjustJackpotRank()) return;
+    if (cabinetInputsLocked() || !canAdjustJackpotRank()) return;
     jackpotRank = jackpotRank >= 14 ? 2 : jackpotRank + 1;
     apiCall('POST', GAME_CONFIG.api.jackpotRank, { machineId, rank: jackpotRank })
         .then(jp => updateJackpotDisplay(jp))
@@ -1945,7 +1947,8 @@ function idleStakePrompt() {
 }
 
 function cabinetInputsLocked() {
-    return takeScoreAnimating || window.takeScoreRecovery || isSpectatorMode || _cabinetCommandBusy
+    return cabinetModalOpen || cabinetDeparturePending
+        || takeScoreAnimating || window.takeScoreRecovery || isSpectatorMode || _cabinetCommandBusy
         || betRampRunning || _stageAnimations > 0 || _actionLock || jackpotDrainActive;
 }
 
@@ -2368,6 +2371,8 @@ function applyServerAdvisedHolds(advisedArray) {
 function restoreRoundFromSnapshot(snapshot) {
     if (!snapshot) return;
 
+    const focusedCard = snapshot.roundId === roundId && document.activeElement?.matches('#card-area .card-slot[role="button"]')
+        ? document.activeElement : null;
     stopShuffle();
     clearLucky5Effects();
     hideDuInfo();
@@ -2431,6 +2436,9 @@ function restoreRoundFromSnapshot(snapshot) {
         updateWinAmountDisplay(0);
         showMessage('ROUND RESTORED - DRAW OR ADJUST');
         setButtonStates();
+        if (focusedCard && !focusedCard.isConnected && !cabinetInputsLocked()) {
+            $(`#card-area .card-slot[data-slot="${focusedCard.dataset.slot}"]`)?.focus({ preventScroll: true });
+        }
         return;
     }
 
@@ -2722,9 +2730,9 @@ async function doDeal() {
 }
 
 async function cancelHold() {
-    if (_actionLock || jackpotDrainActive) return;
+    if (cabinetInputsLocked()) return;
     if (gameState === 'idle') return cancelStakeReservation();
-    if (_cabinetCommandBusy || _stageAnimations > 0 || gameState !== 'hold') return;
+    if (gameState !== 'hold') return;
     playPress();
     await setConfirmedHolds(new Set());
 }
@@ -4255,20 +4263,26 @@ function showCustomModal({
             });
         }
 
-        modal.style.display = 'flex';
-
-        // Focus first input or confirm button
-        if (inputElements.length > 0) {
-            setTimeout(() => inputElements[0].element.focus(), 50);
-        } else {
-            setTimeout(() => confirmBtn.focus(), 50);
-        }
+        const opener = document.activeElement;
+        const menuPanel = $('#menu-panel');
+        const background = [$('#game-container'), menuPanel].filter(element => !element.inert);
+        const tabStops = inputElements.map(({ element }) => element);
+        if (!isAlert) tabStops.push(cancelBtn);
+        tabStops.push(confirmBtn);
 
         const close = (value) => {
             modal.style.display = 'none';
             confirmBtn.removeEventListener('click', handleConfirm);
             cancelBtn.removeEventListener('click', handleCancel);
-            document.removeEventListener('keydown', handleKeyDown);
+            document.removeEventListener('keydown', handleKeyDown, true);
+            background.forEach(element => { element.inert = false; });
+            cabinetModalOpen = false;
+            setButtonStates();
+            if (!cabinetDeparturePending) {
+                const focusTarget = menuPanel.contains(opener) && !menuPanel.classList.contains('is-open')
+                    ? $('#btn-menu') : opener;
+                focusTarget?.focus({ preventScroll: true });
+            }
             resolve(value);
         };
 
@@ -4300,9 +4314,16 @@ function showCustomModal({
         };
 
         const handleKeyDown = (e) => {
-            if (e.key === 'Enter') {
+            if (e.key === 'Tab') {
+                const first = tabStops[0];
+                const last = tabStops[tabStops.length - 1];
+                if (!modal.contains(document.activeElement) || document.activeElement === (e.shiftKey ? first : last)) {
+                    e.preventDefault();
+                    (e.shiftKey ? last : first).focus();
+                }
+            } else if (e.key === 'Enter' && inputElements.some(({ element }) => element === e.target)) {
                 e.preventDefault();
-                handleConfirm();
+                if (!e.repeat) handleConfirm();
             } else if (e.key === 'Escape' && !isAlert) {
                 e.preventDefault();
                 handleCancel();
@@ -4311,7 +4332,12 @@ function showCustomModal({
 
         confirmBtn.addEventListener('click', handleConfirm);
         cancelBtn.addEventListener('click', handleCancel);
-        document.addEventListener('keydown', handleKeyDown);
+        document.addEventListener('keydown', handleKeyDown, true);
+        cabinetModalOpen = true;
+        background.forEach(element => { element.inert = true; });
+        setButtonStates();
+        modal.style.display = 'flex';
+        (inputElements[0]?.element ?? confirmBtn).focus();
     });
 }
 
@@ -4949,13 +4975,29 @@ async function loadAdminMachines() {
     }
 }
 
+async function runCabinetDeparture(action) {
+    if (cabinetModalOpen || cabinetDeparturePending) return;
+    cabinetDeparturePending = true;
+    const cabinet = $('#game-screen');
+    cabinet.inert = true;
+    setButtonStates();
+    try {
+        await action();
+    } finally {
+        cabinetDeparturePending = false;
+        cabinet.inert = false;
+        setButtonStates();
+        if (cabinet.classList.contains('active')) $('#btn-menu').focus({ preventScroll: true });
+    }
+}
+
 async function backToLobbyFromGame() {
+    setMenuPanelOpen(false);
     if (gameState !== 'idle' && gameState !== 'win') {
         const yes = await customConfirm('LEAVE GAME', 'Leave the game? Any current round may be affected.');
         if (!yes) return;
     }
     const previousMachineId = machineId;
-    setMenuPanelOpen(false);
     if (previousMachineId > 0 && !isSpectatorMode) {
         await leaveMachine(previousMachineId);
     }
@@ -5235,23 +5277,14 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     $$('.cab-hold').forEach(btn => {
         btn.addEventListener('click', () => {
+            if (cabinetInputsLocked()) return;
             const idx = parseInt(btn.dataset.index);
-            const buttonId = `cab-hold-${idx}`;
-            if (window.CabinetInput) {
-                window.CabinetInput.trigger(buttonId, () => {
-                    if (idx === 0 && canAdjustJackpotRank()) {
-                        cycleJackpotRank();
-                        return;
-                    }
-                    toggleHold(idx);
-                });
-            } else {
-                if (idx === 0 && canAdjustJackpotRank()) {
-                    cycleJackpotRank();
-                    return;
-                }
-                toggleHold(idx);
-            }
+            const activate = () => {
+                if (idx === 0 && canAdjustJackpotRank()) cycleJackpotRank();
+                else toggleHold(idx);
+            };
+            if (window.CabinetInput) window.CabinetInput.trigger(`cab-hold-${idx}`, activate);
+            else activate();
         });
     });
 
@@ -5295,7 +5328,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
         $('#btn-logout-menu').addEventListener('click', () => {
             setMenuPanelOpen(false);
-            doLogout();
+            runCabinetDeparture(doLogout);
         });
         const cashInBtn = document.getElementById('btn-cash-in');
         if (cashInBtn) cashInBtn.addEventListener('click', async () => {
@@ -5359,7 +5392,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     const gameBackBtn = document.getElementById('game-back-lobby');
     if (gameBackBtn) {
-        gameBackBtn.addEventListener('click', backToLobbyFromGame);
+        gameBackBtn.addEventListener('click', () => runCabinetDeparture(backToLobbyFromGame));
     }
 
     const lobbyLogoutBtn = document.getElementById('lobby-logout-btn');
