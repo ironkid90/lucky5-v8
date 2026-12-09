@@ -7,6 +7,17 @@ if (args is ["--compare-service", var count])
     return;
 }
 
+if (args is ["--measure-service-rtp", .. var measurementArgs])
+{
+    try { await ServiceRtpMeasurement.RunAsync(measurementArgs); }
+    catch (ArgumentException error)
+    {
+        Console.Error.WriteLine(error.Message);
+        Environment.ExitCode = 2;
+    }
+    return;
+}
+
 // Parse command line arguments
 var rounds = 10_000;
 var minRtp = 0.78m;
