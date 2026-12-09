@@ -65,7 +65,7 @@ internal static class ServiceRtpMeasurement
         var manifest = new
         {
             protocol = Protocol, build = typeof(ServiceRtpMeasurement).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion,
-            samplingPlan = config.SamplingPlan, policyVersion = 1, analysisVersion = 2,
+            samplingPlan = config.SamplingPlan, policyVersion = 1, analysisVersion = 3,
             cabinetProfile = config.CabinetProfile,
             closeThresholds = rows.GroupBy(row => row.Cabinet).ToDictionary(group => group.Key, group => group.First().CloseThreshold),
             phase = config.Phase, cabinetIds = Cabinets, historiesPerCase = config.Histories,
@@ -102,7 +102,8 @@ internal static class ServiceRtpMeasurement
 
     internal static void WriteIntervals(TextWriter csv, Options options, IReadOnlyList<RtpHistoryRow> rows)
     {
-        csv.WriteLine("Kind,Cabinet,Strategy,Control,Histories,Estimate,HalfWidth,Lower,Upper,PooledRtp,CloseHistories,JackpotHistories,Precision,RareEventEvidence,ExpectedHistories,DegreesOfFreedom,CriticalValue,SamplingPlan");
+        csv.WriteLine("Kind,Cabinet,Strategy,Control,Histories,Estimate,HalfWidth,Lower,Upper,PooledRtp,CloseHistoriesForGate,JackpotHistoriesForGate,Precision,RareEventEvidence,ExpectedHistories,DegreesOfFreedom,CriticalValue,SamplingPlan,"
+            + "StrategyCloseHistories,ControlCloseHistories,EitherArmCloseHistories,StrategyJackpotHistories,ControlJackpotHistories,EitherArmJackpotHistories");
         var byCabinetAndPolicy = rows.GroupBy(row => (row.Cabinet, row.Strategy))
             .ToDictionary(group => group.Key, group => group.OrderBy(row => row.History).ToArray());
         foreach (var histories in byCabinetAndPolicy.Values)
@@ -123,7 +124,8 @@ internal static class ServiceRtpMeasurement
             decimal? pooled = histories.Length == 0 ? null : histories.Sum(row => row.Paid) / histories.Sum(row => row.Debits);
             WriteCsv(csv, "rtp", cabinet, Name(strategy), "", histories.Length, interval.Estimate, interval.HalfWidth, interval.Lower, interval.Upper,
                 pooled, closes, jackpots, DescribePrecision(options, histories.Length, interval), DescribeRareEvents(closes, jackpots),
-                options.Histories, interval.DegreesOfFreedom, interval.CriticalValue, options.SamplingPlan);
+                options.Histories, interval.DegreesOfFreedom, interval.CriticalValue, options.SamplingPlan,
+                null, null, null, null, null, null);
         }
 
         foreach (var (treatment, control) in Contrasts)
@@ -132,13 +134,20 @@ internal static class ServiceRtpMeasurement
             foreach (var cabinet in Cabinets)
             {
                 var pairs = Histories(cabinet, treatment).Join(Histories(cabinet, control), PairKey, PairKey,
-                    (left, right) => (Left: left, Right: right)).ToArray();
-                var interval = ServiceRtpInterval.From(pairs.Select(pair => pair.Left.Rtp - pair.Right.Rtp).ToArray(), Cabinets.Length);
-                var closes = Math.Min(pairs.Count(pair => pair.Left.Totals.Closes > 0), pairs.Count(pair => pair.Right.Totals.Closes > 0));
-                var jackpots = Math.Min(pairs.Count(pair => pair.Left.Totals.JackpotHits > 0), pairs.Count(pair => pair.Right.Totals.JackpotHits > 0));
+                    (strategy, baseline) => (Strategy: strategy, Control: baseline)).ToArray();
+                var interval = ServiceRtpInterval.From(pairs.Select(pair => pair.Strategy.Rtp - pair.Control.Rtp).ToArray(), Cabinets.Length);
+                var strategyCloses = pairs.Count(pair => pair.Strategy.Totals.Closes > 0);
+                var controlCloses = pairs.Count(pair => pair.Control.Totals.Closes > 0);
+                var eitherArmCloses = pairs.Count(pair => pair.Strategy.Totals.Closes > 0 || pair.Control.Totals.Closes > 0);
+                var strategyJackpots = pairs.Count(pair => pair.Strategy.Totals.JackpotHits > 0);
+                var controlJackpots = pairs.Count(pair => pair.Control.Totals.JackpotHits > 0);
+                var eitherArmJackpots = pairs.Count(pair => pair.Strategy.Totals.JackpotHits > 0 || pair.Control.Totals.JackpotHits > 0);
+                var closesForGate = Math.Min(strategyCloses, controlCloses);
+                var jackpotsForGate = Math.Min(strategyJackpots, controlJackpots);
                 WriteCsv(csv, "paired", cabinet, Name(treatment), Name(control), pairs.Length, interval.Estimate, interval.HalfWidth,
-                    interval.Lower, interval.Upper, "", closes, jackpots, DescribePrecision(options, pairs.Length, interval, paired: true),
-                    DescribeRareEvents(closes, jackpots), options.Histories, interval.DegreesOfFreedom, interval.CriticalValue, options.SamplingPlan);
+                    interval.Lower, interval.Upper, "", closesForGate, jackpotsForGate, DescribePrecision(options, pairs.Length, interval, paired: true),
+                    DescribeRareEvents(closesForGate, jackpotsForGate), options.Histories, interval.DegreesOfFreedom, interval.CriticalValue, options.SamplingPlan,
+                    strategyCloses, controlCloses, eitherArmCloses, strategyJackpots, controlJackpots, eitherArmJackpots);
             }
         }
 

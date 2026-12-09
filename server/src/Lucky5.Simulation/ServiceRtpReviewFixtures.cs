@@ -9,6 +9,7 @@ internal static class ServiceRtpReviewFixtures
         CheckOptions();
         CheckIntervals();
         CheckIncompleteCases();
+        CheckPairedEventEvidence();
         CheckHypotheticalGuesses();
     }
 
@@ -94,13 +95,7 @@ internal static class ServiceRtpReviewFixtures
             Row(2, RtpStrategy.Collect, 1, 50),
             Row(2, RtpStrategy.Mixed, 1, 70)
         ];
-        using var csv = new StringWriter(CultureInfo.InvariantCulture);
-        var options = Parse("holdout", "--strategies", "collect,mixed");
-        ServiceRtpMeasurement.WriteIntervals(csv, options, rows);
-        var fields = csv.ToString().Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-            .Select(line => line.Split(',')).ToArray();
-        var paired = fields.Skip(1).Where(row => row[0] == "paired")
-            .ToDictionary(row => row[1], row => fields[0].Zip(row).ToDictionary(pair => pair.First, pair => pair.Second));
+        var paired = ExportIntervals(rows).Where(row => row["Kind"] == "paired").ToDictionary(row => row["Cabinet"]);
         Require(paired["1"]["Histories"] == "2" && paired["1"]["DegreesOfFreedom"] == "1"
             && Math.Abs(Number("1", "Estimate") - 0.2) < 1e-12 && Math.Abs(Number("1", "CriticalValue") - 38.18845929702574) < 1e-9,
             "Incomplete pairs must match index and both seeds and retain the family of three");
@@ -120,6 +115,57 @@ internal static class ServiceRtpReviewFixtures
             return new(cabinet, 2500, 11_000_000, strategy, history, seed + (mismatchedSeed ? 500UL : 0), seed + 100,
                 500, new RtpTotals { DealDebits = 100, DirectAwards = paid }, 0, 0, 0, [], []);
         }
+    }
+
+    private static void CheckPairedEventEvidence()
+    {
+        var rows = new List<RtpHistoryRow>();
+        for (var history = 1; history <= 50; history++)
+        {
+            rows.Add(Row(1, RtpStrategy.Collect, history, history <= 10, history is >= 6 and <= 15));
+            rows.Add(Row(1, RtpStrategy.Mixed, history, false, history <= 10));
+            rows.Add(Row(2, RtpStrategy.Collect, history, history > 40, history is >= 6 and <= 15));
+            rows.Add(Row(2, RtpStrategy.Mixed, history, history <= 10, history <= 10));
+        }
+        rows.Add(Row(3, RtpStrategy.Collect, 1, true, true));
+        var export = ExportIntervals(rows);
+        var paired = export.Where(row => row["Kind"] == "paired").ToDictionary(row => row["Cabinet"]);
+        var oneSided = paired["1"];
+        Require(oneSided["StrategyCloseHistories"] == "0" && oneSided["ControlCloseHistories"] == "10"
+            && oneSided["EitherArmCloseHistories"] == "10" && oneSided["CloseHistoriesForGate"] == "0"
+            && oneSided["RareEventEvidence"] == "inconclusive-rare-events", "One-sided closes must be visible without passing the gate");
+        Require(oneSided["StrategyJackpotHistories"] == "10" && oneSided["ControlJackpotHistories"] == "10"
+            && oneSided["EitherArmJackpotHistories"] == "15" && oneSided["JackpotHistoriesForGate"] == "10",
+            "Either-arm evidence must count the overlap once");
+        var disjoint = paired["2"];
+        Require(disjoint["StrategyCloseHistories"] == "10" && disjoint["ControlCloseHistories"] == "10"
+            && disjoint["EitherArmCloseHistories"] == "20" && disjoint["CloseHistoriesForGate"] == "10"
+            && disjoint["RareEventEvidence"] == "events-observed", "The gate uses per-arm counts even when close histories do not overlap");
+        var unmatched = paired["3"];
+        Require(unmatched["EitherArmCloseHistories"] == "0" && unmatched["EitherArmJackpotHistories"] == "0",
+            "Unmatched events must stay out of paired evidence");
+        var standalone = export.Single(row => row["Kind"] == "rtp" && row["Cabinet"] == "3" && row["Strategy"] == "collect");
+        Require(standalone["CloseHistoriesForGate"] == "1" && standalone["JackpotHistoriesForGate"] == "1"
+            && standalone["EitherArmCloseHistories"] == "" && standalone["StrategyJackpotHistories"] == "",
+            "Standalone event counts must remain available with the pair-only fields blank");
+        Console.WriteLine("Paired events: one-sided closes visible, overlaps deduplicated, and the per-arm minimum gate preserved.");
+
+        static RtpHistoryRow Row(int cabinet, RtpStrategy strategy, int history, bool closed, bool jackpot)
+        {
+            var seed = (ulong)(cabinet * 1000 + history);
+            var totals = new RtpTotals { DealDebits = 100, DirectAwards = 80, Closes = closed ? 2 : 0, JackpotHits = jackpot ? 3 : 0 };
+            return new(cabinet, 2500, 11_000_000, strategy, history, seed, seed + 100, 500, totals, 0, 0, 0, [], []);
+        }
+    }
+
+    private static Dictionary<string, string>[] ExportIntervals(IReadOnlyList<RtpHistoryRow> rows)
+    {
+        using var csv = new StringWriter(CultureInfo.InvariantCulture);
+        ServiceRtpMeasurement.WriteIntervals(csv, Parse("holdout", "--strategies", "collect,mixed"), rows);
+        var fields = csv.ToString().Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => line.Split(',')).ToArray();
+        Require(fields.All(row => row.Length == fields[0].Length), "Interval rows must match the CSV header");
+        return fields.Skip(1).Select(row => fields[0].Zip(row).ToDictionary(pair => pair.First, pair => pair.Second)).ToArray();
     }
 
     private static void CheckHypotheticalGuesses()
