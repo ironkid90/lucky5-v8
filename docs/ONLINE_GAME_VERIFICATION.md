@@ -44,7 +44,11 @@ Apply `TakeHalfStepFence` with `dotnet run --project server/tools/Lucky5.Databas
 
 Run `node tests/integration/lucky5-mixed-take-half.mjs` with the published cluster settings and `LUCKY5_LEGACY_RELEASE_DIRECTORY` pointing to the old published API. This exercises both directions of board advancement, late requests at the old REST aliases, and the new SignalR method against a shared disposable PostgreSQL database and Redis backplane. `TakeHalfDoubleUp(roundId)` remains the step-0 method. Later steps use `TakeHalfDoubleUpAtStep(roundId, expectedRoundIndex)`.
 
-Render QA uses ephemeral state, as described in the engineering plan. The checked-in Cloud Run and Azure deployment workflows configure one instance or replica with file snapshots. Keep those profiles to one writer and drain the old process before a new process opens its snapshot. The mixed-version guard applies to shared PostgreSQL. Keep the migration installed while either release may be serving the shared database. [QA and hosting plan](ONLINE_GAME_IMPLEMENTATION_PLAN.md)
+For the readiness rehearsal, prepare a fresh disposable database at `20261205090451_PinnedRoundRules` and run the mixed-version test with `LUCKY5_MIXED_TEST_UPGRADE=1`. The new binary reports readiness 503 until the forward migration, while the legacy binary stays ready. The test applies the migration, bootstraps the fixture administrator, waits for both nodes to become ready, and then runs the gameplay cases.
+
+To roll back the API, retain the forward schema and route requests to the old binary. Later-step TAKE HALF stays unavailable on the old binary, and outstanding awards remain collectible through TAKE SCORE. Keep the migration installed while either release may serve the shared database.
+
+Render QA uses ephemeral state, as described in the engineering plan. The checked-in Cloud Run and Azure deployment workflows configure one instance or replica with file snapshots. Keep those profiles to one writer and drain the old process before a new process opens its snapshot. The mixed-version guard applies to shared PostgreSQL. [QA and hosting plan](ONLINE_GAME_IMPLEMENTATION_PLAN.md)
 
 
 ### Migration and diagnostics

@@ -1919,7 +1919,7 @@ test.describe('TAKE HALF on each double-up step', () => {
         expect(errors).toEqual([]);
     });
 
-    test('reconciles TAKE HALF readiness from a current snapshot after a replayed guess', async ({ page }) => {
+    test('replays a lost guess reply and reconciles TAKE HALF from a current snapshot', async ({ page }) => {
         const fixture = cabinetFixture(page, 2);
         const half = page.locator('#btn-take-half');
         const score = page.locator('#btn-take-score');
@@ -1951,6 +1951,7 @@ test.describe('TAKE HALF on each double-up step', () => {
 
         const readStarted = Promise.withResolvers();
         const releaseRead = Promise.withResolvers();
+        const committed = Promise.withResolvers();
         await page.route('**/api/Game/machine/2/cabinet-snapshot', async route => {
             const response = await route.fetch();
             readStarted.resolve((await response.json()).data);
@@ -1958,28 +1959,37 @@ test.describe('TAKE HALF on each double-up step', () => {
             await route.fulfill({ response });
         }, { times: 1 });
         await page.route(cabinetCommandPath, async route => {
-            expect(route.request().postDataJSON().command_type).toBe('double_up_guess');
+            const command = route.request().postDataJSON();
+            expect(command.command_type).toBe('double_up_guess');
             const original = (await (await route.fetch()).json()).data;
             expect(original.status).toBe('accepted');
+            expect(original.state_version).toBe(command.expected_state_version + 1);
             expect(original.snapshot.credits.pending_win_amount).toBe('102');
-            const historical = await route.fetch();
-            const replay = (await historical.json()).data;
-            expect(replay.status).toBe('duplicate');
-            expect(replay.snapshot).toEqual(original.snapshot);
-            expect(replay.snapshot.buttons.find(button => button.id === 'take_half').enabled).toBe(true);
 
-            // Another authorized client spends the fresh step before this cabinet receives its old receipt.
+            // Another authorized client spends the fresh step before the cabinet retries its guess.
             const split = await page.request.post('/api/Game/double-up/take-half', {
                 headers: { Authorization: 'Bearer ' + token }, data: { roundId: round, expectedRoundIndex: 1 }
             });
             expect(split.ok()).toBe(true);
             expect((await split.json()).data.currentAmount).toBe(51);
-            await route.fulfill({ response: historical });
+            committed.resolve({ command, original });
+            await route.abort('failed');
         }, { times: 1 });
 
+        const dropped = page.waitForEvent('requestfailed', request => request.postDataJSON()?.command_type === 'double_up_guess');
+        const retried = fixture.commandResponse('double_up_guess');
         try {
             await big.click();
+            const { command, original } = await committed.promise;
+            expect((await dropped).postDataJSON()).toEqual(command);
+            const retry = await retried;
+            expect(retry.request().postDataJSON()).toEqual(command);
+            const replay = (await retry.json()).data;
+            expect(replay.status).toBe('duplicate');
+            expect(replay.snapshot).toEqual(original.snapshot);
+            expect(replay.snapshot.buttons.find(button => button.id === 'take_half').enabled).toBe(true);
             const fresh = await readStarted.promise;
+            expect(fresh.state_version).toBe(original.state_version + 1);
             expect(fresh.double_up.current_round_index).toBe(1);
             expect(fresh.buttons.find(button => button.id === 'take_half').enabled).toBe(false);
             expect(fresh.credits.machine_credits).toBe('101');

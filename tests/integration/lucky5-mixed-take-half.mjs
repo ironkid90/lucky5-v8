@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
 import { startPublishedCluster } from './lucky5-managed-api.mjs';
 
@@ -10,16 +11,45 @@ const legacy = process.env.LUCKY5_LEGACY_RELEASE_DIRECTORY;
 const adminPassword = process.env.LUCKY5_FIXTURE_ADMIN_PASSWORD;
 assert(candidate && legacy && adminPassword, 'Supply two local published versions and a fixture password');
 
-const processes = await startPublishedCluster(roots, candidate, legacy);
+const rehearseUpgrade = process.env.LUCKY5_MIXED_TEST_UPGRADE === '1';
+if (rehearseUpgrade) {
+    const connection = process.env.LUCKY5_DATABASE_CONNECTION;
+    assert(/(?:^|;)Host=(?:127\.0\.0\.1|localhost)(?:;|$)/i.test(connection), 'Use a disposable database on loopback');
+}
+
+const processes = await startPublishedCluster(roots, candidate, legacy, rehearseUpgrade ? verifyUpgradeReadiness : undefined);
 try {
     const browser = await chromium.launch();
     try {
-        await verifyMixedSteps(browser);
+        await verifyMixedSteps(browser, processes);
     } finally {
         await browser.close();
     }
 } finally {
     await processes.stop();
+}
+
+async function waitForHealth(node, path, expected) {
+    const deadline = Date.now() + 15_000;
+    let actual;
+    do {
+        const reply = await fetch(new URL('/health/' + path, roots[node]), { signal: AbortSignal.timeout(1000) }).catch(() => null);
+        actual = reply?.status;
+        if (actual === expected) return;
+        await delay(100);
+    } while (Date.now() < deadline);
+    assert.equal(actual, expected, `node ${node} /health/${path}`);
+}
+
+async function verifyUpgradeReadiness() {
+    await Promise.all([waitForHealth(0, 'live', 200), waitForHealth(1, 'ready', 200)]);
+    await waitForHealth(0, 'ready', 503);
+    console.log('Before migration the old binary was ready, and the new binary was live with readiness HTTP 503.');
+    execFileSync('dotnet', ['run', '--project', 'server/tools/Lucky5.Database', '--', 'create-admin', 'admin'], {
+        stdio: 'inherit', env: { ...process.env, LUCKY5_BOOTSTRAP_ADMIN_PASSWORD: adminPassword }
+    });
+    await Promise.all([waitForHealth(0, 'ready', 200), waitForHealth(1, 'ready', 200)]);
+    console.log('Both binaries reported ready after the forward migration, without an API restart.');
 }
 
 async function request(node, path, token, body) {
@@ -37,21 +67,25 @@ async function api(node, path, token, body, status = 200) {
     return reply.data;
 }
 
-async function verifyMixedSteps(browser) {
+async function verifyMixedSteps(browser, processes) {
     const admin = (await api(0, 'Auth/login', null, { username: 'admin', password: adminPassword })).tokens.accessToken;
     const username = 'mixed' + randomUUID().slice(0, 8);
     const password = 'Fixture' + randomUUID();
     const { userId } = await api(0, 'Admin/users/create', admin, { username, role: 'player', password, phoneNumber: '+96170111222' });
     const token = (await api(0, 'Auth/login', null, { username, password })).tokens.accessToken;
-    const hub = await browser.newPage();
-    await hub.goto(roots[0].href);
-    await hub.evaluate(async accessToken => {
-        window.halfReceipts = [];
-        window.mixedHub = new signalR.HubConnectionBuilder()
-            .withUrl('/CarrePokerGameHub', { accessTokenFactory: () => accessToken }).build();
-        window.mixedHub.on('DoubleUpWin', receipt => window.halfReceipts.push(receipt));
-        await window.mixedHub.start();
-    }, token);
+    async function connectHub(node) {
+        const page = await browser.newPage();
+        await page.goto(roots[node].href);
+        await page.evaluate(async accessToken => {
+            window.halfReceipts = [];
+            window.mixedHub = new signalR.HubConnectionBuilder()
+                .withUrl('/CarrePokerGameHub', { accessTokenFactory: () => accessToken }).build();
+            window.mixedHub.on('DoubleUpWin', receipt => window.halfReceipts.push(receipt));
+            await window.mixedHub.start();
+        }, token);
+        return page;
+    }
+    const hub = await connectHub(0);
     const invoke = (name, ...args) => hub.evaluate(({ name, args }) => window.mixedHub.invoke(name, ...args), { name, args });
     const snapshot = machine => api(0, `Game/machine/${machine}/cabinet-snapshot`, token);
     function envelope(type, current, payload) {
@@ -135,6 +169,31 @@ async function verifyMixedSteps(browser) {
     const legacyHubSplit = await snapshot(3);
     assert.equal(legacyHubSplit.credits.machine_credits, '50');
     assert.equal(legacyHubSplit.credits.pending_win_amount, '51');
-    await invoke('LeaveMachine', 3);
     console.log('Both releases shared PostgreSQL and Redis. The old node replayed the opening receipt. Stale REST, cabinet, and hub inputs posted no credits.');
+
+    const roundId = opening.hand.round_id;
+    const payload = { round_id: roundId };
+    const started = await command(0, 'double_up_start', legacyHubSplit, payload);
+    const switched = await command(0, 'double_up_switch', started.snapshot, payload);
+    const won = await command(0, 'double_up_guess', switched.snapshot, { ...payload, guess: 'Big' });
+    assert.equal(won.snapshot.credits.pending_win_amount, '102');
+    const legacyHub = await connectHub(1);
+    await legacyHub.evaluate(() => window.mixedHub.invoke('JoinMachine', 3));
+    // Rehearse routing all traffic to the old release while retaining the forward schema.
+    await processes.stopFirst();
+    await waitForHealth(1, 'ready', 200);
+    const legacyAfterCutover = await api(1, 'Game/machine/3/cabinet-snapshot', token);
+    assert.equal(legacyAfterCutover.state_version, won.state_version);
+    assert.deepEqual(legacyAfterCutover.credits, won.snapshot.credits);
+    const delayed = await request(1, 'Game/double-up/half', token, { roundId, expectedRoundIndex: 0 });
+    assert.equal(delayed.status, 400);
+    assert.match(delayed.message, /take-half already used/i);
+    const collected = await command(1, 'take_score', legacyAfterCutover, payload);
+    assert.equal(collected.snapshot.credits.machine_credits, '152');
+    assert.equal(collected.snapshot.credits.pending_win_amount, '0');
+    const history = await api(1, 'Auth/MemberHistory', token);
+    const postings = history.filter(entry => entry.reference === roundId.replaceAll('-', ''));
+    assert.deepEqual(postings.filter(entry => entry.type === 'TakeHalf').map(entry => Number(entry.amount)), [50]);
+    assert.deepEqual(postings.filter(entry => entry.type === 'DoubleUpCashout').map(entry => Number(entry.amount)), [102]);
+    console.log('With the new process stopped and the migration retained, the old API rejected TAKE HALF and collected the 102 pending once.');
 }
