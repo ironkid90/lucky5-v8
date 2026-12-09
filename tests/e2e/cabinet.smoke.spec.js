@@ -555,7 +555,7 @@ for (const scenario of [
                 await page.route('**/api/Game/cabinet/command', async route => {
                     const command = route.request().postDataJSON();
                     if (command.command_type !== 'repeat_deal' || committedRepeat) return route.continue();
-                    expect(command.payload).toEqual({ bet_amount: 10000 });
+                    expect(command.payload).toEqual({ bet_amount: 10000, initialize_advised_holds: true });
                     const committed = (await (await route.fetch()).json()).data;
                     expect(committed.accepted).toBe(true);
                     committedRepeat = { commandId: command.command_id, roundId: committed.action_result.roundId };
