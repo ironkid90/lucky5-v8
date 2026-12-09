@@ -1448,3 +1448,218 @@ test.describe('HOLD after SignalR reconnect', () => {
         });
     }
 });
+
+test.describe('Server auto-hold advice', () => {
+    test.skip(process.env.LUCKY5_BROWSER_FIXTURE !== '1', 'Requires the isolated advice fixture');
+    test.use({ baseURL: 'http://127.0.0.1:5078' });
+
+    test('initializes advice only on a new deal and draws the acknowledged mask', async ({ page }) => {
+        test.slow();
+        const fixture = cabinetFixture(page, 1, 65000);
+        const { signIn, openMachine, fundMachine, readSnapshot, commandResponse } = fixture;
+        const bet = page.locator('#btn-bet');
+        const deal = page.locator('#btn-deal');
+        const score = page.locator('#btn-take-score');
+        const keys = page.locator('.cab-hold');
+        const cards = page.locator('#card-area .card-slot');
+        const currentMask = () => cards.evaluateAll(slots => slots.filter(slot => slot.classList.contains('held')).map(slot => Number(slot.dataset.slot)));
+        const keyMask = () => keys.evaluateAll(buttons => buttons.filter(button => button.classList.contains('active')).map(button => Number(button.dataset.index)));
+        const commands = [];
+        const pageErrors = [];
+        let suppressRealtime = false;
+        let socket;
+        await page.routeWebSocket(/\/CarrePokerGameHub(?:\?|$)/i, browser => {
+            socket = browser;
+            const server = browser.connectToServer();
+            server.onMessage(message => {
+                if (!suppressRealtime || typeof message !== 'string') return browser.send(message);
+                const replies = message.split('\x1e').filter(frame => !/"type"\s*:\s*1[,}]/.test(frame)).join('\x1e');
+                if (replies) browser.send(replies);
+            });
+        });
+        page.on('pageerror', error => pageErrors.push(error.message));
+        page.on('request', request => {
+            if (request.method() === 'POST' && request.url().toLowerCase().endsWith('/api/game/cabinet/command')) {
+                commands.push(request.postDataJSON());
+            }
+        });
+
+        await signIn();
+        await openMachine(1);
+        await fundMachine();
+        const scenarios = [
+            { name: 'open-ended', cards: ['6H', '7H', '8H', '9D', 'KS'], advice: [0, 1, 2, 3] },
+            { name: 'ace-low', cards: ['AC', '2H', '3H', '4S', '9S'], advice: [0, 1, 2, 3], repeat: true },
+            { name: 'made full house', cards: ['JD', 'JC', 'JS', '8C', '8D'], advice: [0, 1, 2, 3, 4] },
+            { name: 'unpaid pair', cards: ['4C', '10C', '4D', '7C', '6S'], advice: [0, 2] },
+            { name: 'four-flush', cards: ['9S', '6S', '5S', 'KS', '8D'], advice: [0, 1, 2, 3] },
+            { name: 'inside straight', cards: ['6D', '7C', '9D', '10C', 'AD'], advice: [0, 1, 2, 3], loseDeal: true },
+            { name: 'duplicate ranks', cards: ['6H', '6C', '7D', '8S', '9D'], advice: [1, 2, 3, 4] },
+            { name: 'no hold and explicit empty advice', cards: ['2C', 'QD', '8H', '5H', '10H'], advice: [] },
+            { name: 'advice omitted from DEAL reply', cards: ['4C', '10C', '4D', '7C', '6S'], advice: [0, 2], omitAdvice: true }
+        ];
+        for (const scenario of scenarios) {
+            await test.step(scenario.name, async () => {
+                const dealType = scenario.repeat ? 'repeat_deal' : 'deal';
+                if (scenario.repeat) {
+                    // Recover the idle repeat stake through the normal page entry point.
+                    await page.reload();
+                } else {
+                    const reservation = commandResponse('reserve_stake');
+                    await bet.click();
+                    expect((await (await reservation).json()).data.status).toBe('accepted');
+                }
+                await expect(deal).toBeEnabled({ timeout: 15000 });
+                const beforeDeal = await readSnapshot();
+                const firstCommand = commands.length;
+                if (scenario.name === 'open-ended') {
+                    await page.evaluate(() => {
+                        const original = CabinetStage.dealCards;
+                        CabinetStage.dealCards = (hand, complete) => {
+                            CabinetStage.dealCards = original;
+                            original(hand, () => { window.finishAdviceReveal = complete; });
+                        };
+                    });
+                }
+                if (scenario.loseDeal || scenario.omitAdvice) {
+                    suppressRealtime = scenario.loseDeal === true;
+                    await page.route(cabinetCommandPath, async route => {
+                        const response = await route.fetch();
+                        if (scenario.loseDeal) {
+                            expect((await response.json()).data.status).toBe('accepted');
+                            await route.abort('failed');
+                        } else {
+                            const json = await response.json();
+                            delete json.data.snapshot.hand.advised_holds;
+                            await route.fulfill({ response, json });
+                        }
+                    }, { times: 1 });
+                }
+                const dealt = commandResponse(dealType);
+                await deal.click();
+                const dealResponse = await dealt;
+                const receipt = (await dealResponse.json()).data;
+                const initial = receipt.snapshot;
+                expect(dealResponse.request().postDataJSON().payload.initialize_advised_holds).toBe(true);
+                expect(initial.state_version).toBe(beforeDeal.state_version + 1);
+                expect(initial.hand.cards.map(card => card.code)).toEqual(scenario.cards);
+                expect(initial.hand.advised_holds).toEqual(scenario.omitAdvice ? undefined : scenario.advice);
+                expect(initial.hand.held_indexes).toEqual(scenario.advice);
+                if (scenario.loseDeal) {
+                    expect(receipt.status).toBe('duplicate');
+                    expect(commands[firstCommand + 1]).toEqual(commands[firstCommand]);
+                    suppressRealtime = false;
+                } else {
+                    expect(receipt.status).toBe('accepted');
+                }
+                if (scenario.name === 'open-ended') {
+                    await page.waitForFunction(() => typeof window.finishAdviceReveal === 'function');
+                    await expect(deal).toBeDisabled();
+                    await expect(keys.first()).toBeDisabled();
+                    expect(await currentMask()).toEqual([]);
+                    await page.evaluate(() => window.finishAdviceReveal());
+                }
+                await expect(deal).toBeEnabled({ timeout: 15000 });
+                await expect.poll(currentMask).toEqual(scenario.advice);
+                expect(await keyMask()).toEqual(scenario.advice);
+                const visibleCards = await cards.locator('.card-front').evaluateAll(images => images.map(img =>
+                    new URL(img.src).pathname.split('/').at(-1).replace(/\.png$/, '').replace(/^T/, '10')));
+                expect(visibleCards).toEqual(scenario.cards);
+                expect(commands.slice(firstCommand).map(command => command.command_type))
+                    .toEqual(scenario.loseDeal ? [dealType, dealType] : [dealType]);
+                const saved = await readSnapshot();
+                expect(saved.hand.advised_holds).toEqual(scenario.advice);
+                expect(saved.hand.held_indexes).toEqual(scenario.advice);
+                expect(saved.state_version).toBe(initial.state_version);
+                if (!scenario.loseDeal) {
+                    const message = !scenario.omitAdvice && scenario.advice.length > 0 ? 'AUTO HOLD' : 'PRESS HOLDS TO KEEP CARD';
+                    await expect(page.locator('#game-message')).toHaveText(message);
+                }
+                console.log(JSON.stringify({ case: scenario.name, cards: visibleCards,
+                    advice: saved.hand.advised_holds, visible: await currentMask(), acknowledged: saved.hand.held_indexes }));
+
+                let drawMask = scenario.advice;
+                if (scenario.name === 'open-ended') {
+                    const holdStarted = Promise.withResolvers();
+                    const releaseHold = Promise.withResolvers();
+                    const holdCount = commands.length;
+                    await page.route(cabinetCommandPath, async route => {
+                        const response = await route.fetch();
+                        holdStarted.resolve();
+                        await releaseHold.promise;
+                        await route.fulfill({ response });
+                    }, { times: 1 });
+                    const held = commandResponse('hold');
+                    try {
+                        await cards.nth(4).click();
+                        await holdStarted.promise;
+                        await expect(deal).toBeDisabled();
+                        await activateCardFace(page, deal, false);
+                        expect(commands).toHaveLength(holdCount + 1);
+                    } finally {
+                        releaseHold.resolve();
+                    }
+                    drawMask = [0, 1, 2, 3, 4];
+                    expect((await (await held).json()).data.snapshot.hand.held_indexes).toEqual(drawMask);
+                    await expect.poll(currentMask).toEqual(drawMask);
+                    expect(await keyMask()).toEqual(drawMask);
+                }
+                if (scenario.name === 'ace-low') {
+                    suppressRealtime = true;
+                    await page.route(cabinetCommandPath, async route => {
+                        const response = await route.fetch();
+                        expect((await response.json()).data.snapshot.hand.held_indexes).toEqual([]);
+                        await route.abort('failed');
+                    }, { times: 1 });
+                    const replyLost = page.waitForEvent('requestfailed', request => request.postDataJSON()?.command_type === 'hold');
+                    await page.locator('#btn-cancel').click();
+                    await replyLost;
+                    const clear = commands.at(-1);
+                    const oldSocket = socket;
+                    const replayed = commandResponse('hold');
+                    await page.reload();
+                    const replay = await replayed;
+                    expect(replay.request().postDataJSON()).toEqual(clear);
+                    expect((await replay.json()).data.status).toBe('duplicate');
+                    await expect(deal).toBeEnabled({ timeout: 15000 });
+                    expect(await currentMask()).toEqual([]);
+                    await expect.poll(() => socket !== oldSocket).toBe(true);
+                    await expect.poll(() => page.evaluate(() => isHubConnected() && machineJoined)).toBe(true);
+                    const reconnected = page.waitForResponse(response => response.request().method() === 'GET'
+                        && new URL(response.url()).pathname.toLowerCase() === '/api/game/machine/1/cabinet-snapshot');
+                    await socket.close({ code: 1011, reason: 'local advice fixture reconnect' });
+                    expect((await reconnected).ok()).toBe(true);
+                    socket.send(JSON.stringify({ type: 1, target: 'MachineStateUpdated', arguments: [initial] }) + '\x1e');
+                    await page.evaluate(() => new Promise(resolve => CabinetClock.delayTicks(4, resolve)));
+                    const current = await readSnapshot();
+                    expect(current.hand.advised_holds).toEqual(scenario.advice);
+                    expect(current.hand.held_indexes).toEqual([]);
+                    expect(current.state_version).toBe(initial.state_version + 1);
+                    expect(await currentMask()).toEqual([]);
+                    expect(await keyMask()).toEqual([]);
+                    suppressRealtime = false;
+                    drawMask = [];
+                }
+
+                const beforeDraw = await readSnapshot();
+                const drawn = commandResponse('draw');
+                await deal.click();
+                const draw = await drawn;
+                const result = (await draw.json()).data;
+                expect(draw.request().postDataJSON().payload).toEqual({ round_id: initial.hand.round_id, hold_indexes: drawMask });
+                expect(result.status).toBe('accepted');
+                expect(result.state_version).toBe(beforeDraw.state_version + 1);
+                for (const index of drawMask) expect(result.action_result.cards[index].code).toBe(scenario.cards[index]);
+                console.log(JSON.stringify({ case: scenario.name, drawMask, version: result.state_version }));
+                if (result.action_result.winAmount > 0) {
+                    const collected = commandResponse('take_score');
+                    await score.click();
+                    expect((await (await collected).json()).data.status).toBe('accepted');
+                }
+                await expect.poll(async () => (await readSnapshot()).game_state).toBe('idle');
+                await expect(bet).toBeEnabled({ timeout: 15000 });
+            });
+        }
+        expect(pageErrors).toEqual([]);
+    });
+});

@@ -9,6 +9,9 @@ using Lucky5.Application.Requests;
 public sealed partial class GameService
 {
 	public Task<DealResultDto> DealAsync(Guid userId, DealRequest request, CancellationToken cancellationToken)
+        => DealWithSessionGateAsync(userId, request, initializeAdvisedHolds: false, cancellationToken);
+
+	private Task<DealResultDto> DealWithSessionGateAsync(Guid userId, DealRequest request, bool initializeAdvisedHolds, CancellationToken cancellationToken)
         => WithSessionGateAsync(userId, request.MachineId, cancellationToken, async () =>
         {
             var session = await RequireMachineSessionAsync(userId, request.MachineId, true);
@@ -18,10 +21,10 @@ public sealed partial class GameService
                 if (replay.BetAmount != request.BetAmount) throw new InvalidOperationException("Reservation retry amount conflicts");
                 return replay;
             }
-            return await DealCoreAsync(userId, request, cancellationToken);
+            return await DealCoreAsync(userId, request, initializeAdvisedHolds, cancellationToken);
         });
 
-	private Task<DealResultDto> RepeatDealAsync(Guid userId, int machineId, decimal expectedStake, CancellationToken cancellationToken)
+	private Task<DealResultDto> RepeatDealAsync(Guid userId, int machineId, decimal expectedStake, bool initializeAdvisedHolds, CancellationToken cancellationToken)
 		=> WithSessionGateAsync(userId, machineId, cancellationToken, async () =>
 		{
 			var machine = await RequireMachineAsync(machineId);
@@ -31,7 +34,7 @@ public sealed partial class GameService
 			if (stake == 0m || stake != expectedStake)
 				throw new InvalidOperationException("Last stake is unavailable. Press BET to select a wager.");
 
-			return await DealCoreAsync(userId, new DealRequest(machineId, stake), cancellationToken);
+			return await DealCoreAsync(userId, new DealRequest(machineId, stake), initializeAdvisedHolds, cancellationToken);
 		});
 
 	private static decimal GetRepeatStake(Machine machine, MachineSessionState session, decimal previousStake)
@@ -40,7 +43,7 @@ public sealed partial class GameService
 			? previousStake
 			: 0m;
 
-	private async Task<DealResultDto> DealCoreAsync(Guid userId, DealRequest request, CancellationToken cancellationToken)
+	private async Task<DealResultDto> DealCoreAsync(Guid userId, DealRequest request, bool initializeAdvisedHolds, CancellationToken cancellationToken)
 	{
 		var machine = await RequireMachineAsync(request.MachineId);
 		var session = await RequireMachineSessionAsync(userId, request.MachineId, createIfMissing: true);
@@ -109,6 +112,13 @@ public sealed partial class GameService
 		var shuffledDeck = FiveCardDrawEngine.ShuffleDeck(seed, "hand", alteredDeck);
 		var hand = shuffledDeck.Take(5).ToArray();
 		var drawState = FiveCardDrawState.Create(seed, shuffledDeck.ToArray(), hand);
+		var advisedHolds = FiveCardDrawEngine.ComputeAdvisedHolds(hand);
+		if (initializeAdvisedHolds && advisedHolds.Length > 0)
+		{
+			// Store the default in the new round so a replay or restore never needs to reapply it.
+			var mask = BuildHoldMask(advisedHolds);
+			drawState = FiveCardDrawEngine.Reduce(drawState, new RoundAction(RoundActionKind.SetHoldMask, HoldMask: mask));
+		}
 
 		if (session.ReservedStake == 0m) session.MachineCredits -= request.BetAmount;
 		session.ReservedStake = 0m;
@@ -152,7 +162,6 @@ public sealed partial class GameService
 		});
 
 		var jackpots = SnapshotJackpots(ledger);
-		var advisedHolds = FiveCardDrawEngine.ComputeAdvisedHolds(hand);
 
 		stateCache.InvalidateActiveRound(userId, request.MachineId);
 		stateCache.InvalidateMachineSession(userId, request.MachineId);

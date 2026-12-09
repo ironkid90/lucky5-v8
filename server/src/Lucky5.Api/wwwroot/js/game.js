@@ -1060,6 +1060,7 @@ function buildRoundSnapshotFromCabinetSnapshot(snapshot) {
             .map((index) => parseInt(index, 10))
             .filter((index) => Number.isFinite(index))
         : [];
+    const advice = readCabinetField(hand, 'advisedHolds', 'advised_holds');
 
     const rawCards = (cabinetGameState === 'win' || cabinetGameState === 'double_up')
         ? readCabinetField(hand, 'resultCards', 'result_cards') || readCabinetField(hand, 'cards')
@@ -1087,6 +1088,7 @@ function buildRoundSnapshotFromCabinetSnapshot(snapshot) {
         handRank: normalizeCabinetHandRank(readCabinetField(evaluation, 'handRank', 'hand_rank')),
         cards: cardsForRestore,
         heldIndexes,
+        advisedHolds: Array.isArray(advice) ? advice : undefined,
         pendingWinAmount,
         doubleUpAvailable: Boolean(readCabinetField(evaluation, 'doubleUpAvailable', 'double_up_available')),
         takeHalfUsed
@@ -2268,154 +2270,18 @@ function triggerLucky5Flash() {
     }
 }
 
-function computeAutoHold(cardList) {
-    if (!cardList || cardList.length !== 5) return new Set();
-
-    const parsed = cardList.map((c, i) => {
-        if (!c || !c.code) return null;
-        const code = c.code;
-        let rankStr, suit;
-        if (code.length === 3) {
-            rankStr = code.substring(0, 2);
-            suit = code[2];
-        } else {
-            rankStr = code[0];
-            suit = code[1];
-        }
-        const rankMap = { 'A': 14, 'K': 13, 'Q': 12, 'J': 11 };
-        const rank = rankMap[rankStr] || parseInt(rankStr);
-        return { rank, suit, index: i };
-    }).filter(Boolean);
-
-    if (parsed.length !== 5) return new Set();
-
-    const rankGroups = {};
-    parsed.forEach(c => {
-        if (!rankGroups[c.rank]) rankGroups[c.rank] = [];
-        rankGroups[c.rank].push(c.index);
-    });
-
-    const suitGroups = {};
-    parsed.forEach(c => {
-        if (!suitGroups[c.suit]) suitGroups[c.suit] = [];
-        suitGroups[c.suit].push(c);
-    });
-
-    const pairs = Object.entries(rankGroups).filter(([, v]) => v.length === 2);
-    const trips = Object.entries(rankGroups).filter(([, v]) => v.length === 3);
-    const quads = Object.entries(rankGroups).filter(([, v]) => v.length === 4);
-
-    if (quads.length > 0) {
-        const hold = new Set(quads[0][1]);
-        return hold;
-    }
-
-    if (trips.length > 0 && pairs.length > 0) {
-        const hold = new Set([...trips[0][1], ...pairs[0][1]]);
-        return hold;
-    }
-
-    const flushSuit = Object.entries(suitGroups).find(([, v]) => v.length === 5);
-    if (flushSuit) {
-        return new Set([0, 1, 2, 3, 4]);
-    }
-
-    const sortedRanks = parsed.map(c => c.rank).sort((a, b) => a - b);
-    const uniqueRanks = [...new Set(sortedRanks)];
-    if (uniqueRanks.length === 5) {
-        // Check for regular straight (including Ace-high: 10,J,Q,K,A)
-        const isStraight = (uniqueRanks[4] - uniqueRanks[0] === 4) &&
-            uniqueRanks.every((r, i) => i === 0 || r === sortedRanks[i - 1] + 1);
-        if (isStraight) {
-            return new Set([0, 1, 2, 3, 4]);
-        }
-        // Check for Ace-low straight (A,2,3,4,5) - Ace is rank 14, so check for 14,2,3,4,5
-        if (uniqueRanks.includes(14) && uniqueRanks.includes(2) && uniqueRanks.includes(3) && uniqueRanks.includes(4) && uniqueRanks.includes(5)) {
-            return new Set([0, 1, 2, 3, 4]);
-        }
-    }
-
-    if (trips.length > 0) {
-        return new Set(trips[0][1]);
-    }
-
-    if (pairs.length >= 2) {
-        const hold = new Set([...pairs[0][1], ...pairs[1][1]]);
-        return hold;
-    }
-
-    const flush4 = Object.entries(suitGroups).find(([, v]) => v.length === 4);
-    if (flush4) {
-        return new Set(flush4[1].map(c => c.index));
-    }
-
-    function findStraight4(cards) {
-        const sorted = [...cards].sort((a, b) => a.rank - b.rank);
-        for (let i = 0; i <= sorted.length - 4; i++) {
-            const window4 = sorted.slice(i, i + 4);
-            const uRanks = [...new Set(window4.map(c => c.rank))];
-            if (uRanks.length !== 4) continue;
-            if (uRanks[3] - uRanks[0] === 4 &&
-                uRanks.every((r, i) => i === 0 || r === uRanks[i - 1] + 1)) {
-                return new Set(window4.map(c => c.index));
-            }
-        }
-        const hasAce = sorted.find(c => c.rank === 14);
-        if (hasAce) {
-            const lowCards = sorted.filter(c => c.rank >= 2 && c.rank <= 5);
-            if (lowCards.length >= 3) {
-                const combo = [hasAce, ...lowCards.slice(0, 3)];
-                const uRanks = [...new Set(combo.map(c => c.rank))];
-                if (uRanks.length === 4 && uRanks[3] - uRanks[0] === 3) {
-                    return new Set(combo.map(c => c.index));
-                }
-            }
-        }
-        return null;
-    }
-
-    const straight4 = findStraight4(parsed);
-    if (straight4) {
-        return straight4;
-    }
-
-    if (pairs.length === 1) {
-        return new Set(pairs[0][1]);
-    }
-
-    return new Set();
-}
-
-function applyAutoHold(cardList) {
-    // Clear previous holds before applying new auto-holds
-    holdIndexes.clear();
-    $$('.cab-hold').forEach(btn => btn.classList.remove('active'));
-    if (window.CabinetStage) {
-        for (let i = 0; i < 5; i++) CabinetStage.setHold(i, false);
-    }
-
-    const autoHolds = computeAutoHold(cardList);
-    if (autoHolds.size === 0) return;
-
-    holdIndexes = autoHolds;
-    applyHeldIndexes(Array.from(autoHolds));
-}
-
 function applyHeldIndexes(indexes) {
     const slots = $$('.card-slot');
     const holdBtns = $$('.cab-hold');
-    indexes.forEach(i => {
-        if (slots[i]) slots[i].classList.add('held');
-        if (holdBtns[i]) holdBtns[i].classList.add('active');
-        if (window.CabinetStage) CabinetStage.setHold(i, true);
+    holdBtns.forEach((button, i) => {
+        const isHeld = indexes.includes(i);
+        if (window.CabinetStage) {
+            CabinetStage.setHold(i, isHeld);
+        } else {
+            slots[i]?.classList.toggle('held', isHeld);
+            button.classList.toggle('active', isHeld);
+        }
     });
-}
-
-function applyServerAdvisedHolds(advisedArray) {
-    if (!advisedArray || advisedArray.length === 0) return;
-
-    holdIndexes = new Set(advisedArray);
-    applyHeldIndexes(advisedArray);
 }
 
 function restoreRoundFromSnapshot(snapshot) {
@@ -2590,10 +2456,12 @@ async function doDeal() {
         resetDoubleUpPanelState();
         duDealerCard = null;
 
+        const dealtMachine = machineId;
         try {
+            const payload = { bet_amount: stake, initialize_advised_holds: true };
             const snapshot = hasReservation
-                ? await submitCabinetCommand('deal', { bet_amount: stake, reservation_id: reservationId })
-                : await submitCabinetCommand('repeat_deal', { bet_amount: stake });
+                ? await submitCabinetCommand('deal', { ...payload, reservation_id: reservationId })
+                : await submitCabinetCommand('repeat_deal', payload);
             const result = buildRoundSnapshotFromCabinetSnapshot(snapshot);
             if (!result || !Array.isArray(result.cards)) {
                 throw new Error(`Deal response missing cards (keys: ${Object.keys(result || {}).join(',')})`);
@@ -2606,21 +2474,21 @@ async function doDeal() {
             $$('.cab-hold').forEach(btn => btn.classList.remove('active'));
             gameState = 'hold';
 
-            const serverHolds = result.advisedHolds;
+            const dealVersion = Number(readCabinetField(snapshot, 'stateVersion', 'state_version'));
 
             renderDealStage(cards, () => {
-                if (serverHolds && serverHolds.length > 0) {
-                    applyServerAdvisedHolds(serverHolds);
-                } else {
-                    applyAutoHold(cards);
+                // A newer snapshot can include an edit or CLEAR from another session during the reveal.
+                _flushDeferredServerSnapshot();
+                if (machineId !== dealtMachine) return;
+                if (gameState === 'hold' && roundId === result.roundId && clientStateVersion === dealVersion) {
+                    if (_lastAppliedStateVersion < dealVersion) receiveCabinetSnapshot(snapshot);
+                    const advice = result.advisedHolds;
+                    const autoHeld = advice?.length > 0 && holdIndexes.size === advice.length
+                        && advice.every(index => holdIndexes.has(index));
+                    showMessage(autoHeld ? 'AUTO HOLD' : 'PRESS HOLDS TO KEEP CARD');
                 }
                 setButtonStates();
                 if (window.CabinetState) CabinetState.setPresentationLocked(false);
-                if (holdIndexes.size > 0) {
-                    showMessage('AUTO HOLD');
-                } else {
-                    showMessage('PRESS HOLDS TO KEEP CARD');
-                }
             });
         } catch (e) {
             gameState = 'idle';

@@ -392,10 +392,16 @@ public sealed partial class GameService
                 await ReleaseStakeAsync(userId, command.MachineId, GetRequiredGuidPayload(command.Payload, "reservation_id"), false, cancellationToken);
                 return null;
 			case "deal":
-				return await DealAsync(userId, new DealRequest(command.MachineId, GetRequiredDecimalPayload(command.Payload, "bet_amount"), command.Payload.ContainsKey("reservation_id") ? GetRequiredGuidPayload(command.Payload, "reservation_id") : null), cancellationToken);
+			{
+				var reservationId = command.Payload.ContainsKey("reservation_id")
+					? GetRequiredGuidPayload(command.Payload, "reservation_id") : (Guid?)null;
+				var request = new DealRequest(command.MachineId, GetRequiredDecimalPayload(command.Payload, "bet_amount"), reservationId);
+				return await DealWithSessionGateAsync(userId, request, RequestsAdvisedHolds(command.Payload), cancellationToken);
+			}
 
 			case "repeat_deal":
-				return await RepeatDealAsync(userId, command.MachineId, GetRequiredDecimalPayload(command.Payload, "bet_amount"), cancellationToken);
+				return await RepeatDealAsync(userId, command.MachineId, GetRequiredDecimalPayload(command.Payload, "bet_amount"),
+					RequestsAdvisedHolds(command.Payload), cancellationToken);
 
 			case "draw":
 				return await DrawAsync(userId, new DrawRequest(GetRequiredGuidPayload(command.Payload, "round_id"), GetRequiredIntArrayPayload(command.Payload, "hold_indexes")), cancellationToken);
@@ -453,6 +459,13 @@ public sealed partial class GameService
 		}
 	}
 
+    private static bool RequestsAdvisedHolds(IReadOnlyDictionary<string, object?> payload)
+        => payload.TryGetValue("initialize_advised_holds", out var value)
+            && (value is true || value is JsonElement { ValueKind: JsonValueKind.True });
+
+    private static bool[] BuildHoldMask(int[] indexes)
+        => Enumerable.Range(0, 5).Select(indexes.Contains).ToArray();
+
     private Task<bool> SaveHoldMaskAsync(Guid userId, int machineId, Guid roundId, int[] indexes, CancellationToken cancellationToken)
         => WithSessionGateAsync(userId, machineId, cancellationToken, async () =>
         {
@@ -462,7 +475,7 @@ public sealed partial class GameService
                 throw new InvalidOperationException("Holds can only be set on the active dealt hand");
             if (indexes.Any(index => index is < 0 or > 4))
                 throw new ArgumentException("Hold indexes must be between zero and four");
-            var mask = Enumerable.Range(0, 5).Select(index => indexes.Contains(index)).ToArray();
+            var mask = BuildHoldMask(indexes);
             round.CleanRoomState = FiveCardDrawEngine.Reduce(state, new RoundAction(RoundActionKind.SetHoldMask, HoldMask: mask));
             await store.SaveRoundAsync(round);
             InvalidateCaches(userId, machineId);
