@@ -31,10 +31,21 @@ await Task.Delay(Timeout.InfiniteTimeSpan);
 
 sealed class FixtureEntropy : IEntropyGenerator
 {
-    public ulong CreateSeed(Guid userId, int machineId, decimal betAmount, MachineLedgerState ledger) => (machineId, betAmount) switch
+    private static readonly ulong[] AdviceSeeds = [79908, 58800, 11478, 111, 89, 110562, 489219, 2, 111];
+
+    public ulong CreateSeed(Guid userId, int machineId, decimal betAmount, MachineLedgerState ledger)
     {
-        (3, 10_000m) => 594UL, // The second VIP hand hits 5S on the first switch.
-        (3, _) => 1UL,
-        _ => 2UL
-    };
+        if (Environment.GetEnvironmentVariable("LUCKY5_BROWSER_ADVICE_FIXTURE") == "1"
+            && machineId == 1 && ledger.RoundCount < AdviceSeeds.Length)
+        {
+            return AdviceSeeds[ledger.RoundCount];
+        }
+
+        return (machineId, betAmount) switch
+        {
+            (3, 10_000m) => 594UL, // The second VIP hand hits 5S on the first switch.
+            (3, _) => 1UL,
+            _ => 2UL
+        };
+    }
 }

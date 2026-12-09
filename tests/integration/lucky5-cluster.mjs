@@ -133,30 +133,43 @@ async function verifyCluster() {
             && 'wallet_balance' in snapshot.credits), reserved.state_version, { timeout: 15000 });
         await contender.evaluate(id => window.fixtureHub.invoke('JoinMachineAsSpectator', id), machine);
         const deal = command('deal', reserved.snapshot, {
-            bet_amount: 2500, reservation_id: reserved.snapshot.credits.reservation_id
+            bet_amount: 2500, reservation_id: reserved.snapshot.credits.reservation_id, initialize_advised_holds: true
         });
-        let dealt;
-        if (processes) {
-            const committed = await processes.loseCommittedReply(playerToken, deal, () => seated.waitForFunction(
-                () => window.fixtureHub.state === 'Disconnected', undefined, { timeout: 15000 }));
-            dealt = await api(1, commandPath, playerToken, deal);
-            assert.equal(dealt.status, 'duplicate');
-            assert.equal(dealt.snapshot.hand.round_id, committed.snapshot.hand.round_id);
-            await processes.restartFirst();
-        } else {
-            dealt = await api(1, commandPath, playerToken, deal);
+        const dealt = processes
+            ? await processes.loseCommittedReply(playerToken, deal, () => seated.waitForFunction(
+                () => window.fixtureHub.state === 'Disconnected', undefined, { timeout: 15000 }))
+            : await api(1, commandPath, playerToken, deal);
+        function verifyOriginalDeal(replay) {
+            assert.equal(replay.status, 'duplicate');
+            assert.equal(replay.command_id, dealt.command_id);
+            assert.equal(replay.idempotency_key, dealt.idempotency_key);
+            assert.equal(replay.state_version, dealt.state_version);
+            assert.equal(replay.sequence_number, dealt.sequence_number);
+            assert.deepEqual(replay.snapshot, dealt.snapshot);
         }
         assert.equal(dealt.snapshot.game_state, 'hold');
-        const restored = await api(0, snapshotPath, playerToken);
-        assert.equal(restored.hand.round_id, dealt.snapshot.hand.round_id);
-        assert.equal(Number(restored.credits.machine_credits), 0);
-        assert.equal((await api(0, commandPath, playerToken, deal)).status, 'duplicate');
+        assert.deepEqual(dealt.snapshot.hand.held_indexes, dealt.snapshot.hand.advised_holds);
+        verifyOriginalDeal(await api(1, commandPath, playerToken, deal));
         await contender.waitForFunction(version => window.fixtureEvents.some(snapshot => snapshot.state_version === version
             && !('wallet_balance' in snapshot.credits)
             && !('authenticated_user_id' in snapshot.session)), dealt.state_version, { timeout: 15000 });
 
         const rejoined = await hub(1, playerToken);
         await rejoined.evaluate(id => window.fixtureHub.invoke('JoinMachine', id), machine);
+        const heldIndexes = dealt.snapshot.hand.held_indexes.includes(0) ? [] : [0];
+        const held = await api(1, commandPath, playerToken, command('hold', dealt.snapshot, {
+            round_id: dealt.snapshot.hand.round_id, hold_indexes: heldIndexes
+        }));
+        assert.equal(held.status, 'accepted');
+        assert.equal(held.state_version, dealt.state_version + 1);
+        assert.deepEqual(held.snapshot.hand.held_indexes, heldIndexes);
+        if (processes) await processes.restartFirst();
+        verifyOriginalDeal(await api(0, commandPath, playerToken, deal));
+        const restored = await api(0, snapshotPath, playerToken);
+        assert.equal(restored.state_version, held.state_version);
+        assert.equal(restored.hand.round_id, dealt.snapshot.hand.round_id);
+        assert.deepEqual(restored.hand.held_indexes, heldIndexes);
+        assert.equal(Number(restored.credits.machine_credits), 0);
         if (!processes) await seated.evaluate(id => window.fixtureHub.invoke('LeaveMachine', id), machine);
         assert.equal((await api(1, snapshotPath, playerToken)).hand.round_id, restored.hand.round_id);
         await rejoined.evaluate(id => window.fixtureHub.invoke('LeaveMachine', id), machine);
@@ -226,7 +239,7 @@ async function verifyCluster() {
         assert.equal(await reconciliation.getByRole('row', { name: /Difference/ }).getByRole('cell').innerText(), '0');
 
         console.log('Two API nodes passed pool accounting, machine credit reconciliation, scope, deposit deduplication, seat reconnect, notification, forced settlement, reassignment history and browser statement export.');
-        if (processes) console.log('Killed API A after DEAL committed and before the client received the reply. API B replayed the receipt and restarted API A recovered the same hand.');
+        if (processes) console.log('Killed API A after DEAL committed and before the client received the reply. API B replayed DEAL and saved a manual HOLD. Restarted API A replayed the original DEAL receipt and restored the edited hand.');
     } finally {
         await browser.close();
     }

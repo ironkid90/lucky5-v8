@@ -910,6 +910,7 @@ window.CabinetStage = (function () {
         initCardSlots,
         renderHand,
         dealCards,
+        cancelDeal: () => { _activeDealToken = null; },
         drawCards,
         setHold,
         clearAllHolds,
