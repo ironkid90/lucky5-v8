@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-export async function startPublishedCluster(roots, directory) {
+export async function startPublishedCluster(roots, directory, secondDirectory = directory) {
     assert(process.env.LUCKY5_DATABASE_CONNECTION, 'Set the disposable PostgreSQL connection');
     assert(process.env.ConnectionStrings__SignalR, 'Set the disposable Redis backplane');
     assert(process.env.JWT__SIGNING_KEY, 'Set a signing key for the test processes');
@@ -15,8 +15,9 @@ export async function startPublishedCluster(roots, directory) {
 
     async function start(index) {
         let recentOutput = '';
-        const child = spawn('dotnet', [resolve(directory, 'Lucky5.Api.dll')], {
-            cwd: directory,
+        const release = index === 0 ? directory : secondDirectory;
+        const child = spawn('dotnet', [resolve(release, 'Lucky5.Api.dll')], {
+            cwd: release,
             env: {
                 ...process.env,
                 PORT: roots[index].port,

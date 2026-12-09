@@ -355,7 +355,7 @@ public sealed partial class GameService(IDataStore store, IEntropyGenerator entr
 			HeldIndexes: heldIndexes,
 			PendingWinAmount: round.OutstandingAward,
 			DoubleUpAvailable: round.OutstandingAward > 0,
-			TakeHalfUsed: round.TakeHalfUsed,
+			TakeHalfUsed: round.TakeHalfUsedOnCurrentStep,
 			DoubleUpSession: duDto,
 			JackpotWinAmount: round.JackpotWinAmount);
 	}

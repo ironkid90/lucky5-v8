@@ -820,7 +820,12 @@ public sealed class CarrePokerGameHub(
         }
     }
 
-    public async Task TakeHalfDoubleUp(Guid roundId)
+    public Task TakeHalfDoubleUp(Guid roundId) => TakeHalfDoubleUpCore(roundId, 0);
+
+    public Task TakeHalfDoubleUpAtStep(Guid roundId, int expectedRoundIndex)
+        => TakeHalfDoubleUpCore(roundId, expectedRoundIndex);
+
+    private async Task TakeHalfDoubleUpCore(Guid roundId, int expectedRoundIndex)
     {
         if (!TryGetUserId(out var userId))
         {
@@ -828,12 +833,20 @@ public sealed class CarrePokerGameHub(
             throw new HubException("Unauthorized");
         }
 
-        var result = await gameService.TakeHalfAsync(userId, roundId, Context.ConnectionAborted);
+        if (expectedRoundIndex < 0)
+            throw new HubException("Invalid double-up step");
+
+        DoubleUpResultDto result;
+        try
+        {
+            result = await gameService.TakeHalfAsync(userId, roundId, Context.ConnectionAborted, expectedRoundIndex);
+        }
+        catch (InvalidOperationException error)
+        {
+            throw new HubException(error.Message);
+        }
         var duMachineId = TryGetCurrentMachineId(out var mId) ? mId : 0;
-        var cursor = duMachineId > 0
-            ? await gameService.GetCabinetStateCursorAsync(userId, duMachineId, Context.ConnectionAborted)
-            : (StateVersion: 0L, SequenceNumber: 0L);
-        await Clients.Caller.SendAsync(DoubleUpWinEvent, result with { StateVersion = cursor.StateVersion, SequenceNumber = cursor.SequenceNumber }, Context.ConnectionAborted);
+        await Clients.Caller.SendAsync(DoubleUpWinEvent, result, Context.ConnectionAborted);
 
         // Broadcast machine state to group and spectators — take-half changes credits
         if (duMachineId > 0)

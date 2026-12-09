@@ -38,6 +38,14 @@ The check verifies duplicate deposits on both nodes, a claimed seat blocking a s
 
 To exercise process failure, set `LUCKY5_RELEASE_DIRECTORY` to a published API build and set a fixture `JWT__SIGNING_KEY`. Use two unused loopback HTTP ports. With these settings the runner starts and stops both processes itself. A local proxy waits for node A to commit DEAL, kills it, and drops the client connection. The client retries the same envelope on node B and receives the persisted receipt. After node A restarts, both nodes recover the same hand and balance. This mode also verifies PostgreSQL readiness with an unreachable legacy snapshot cache.
 
+### TAKE HALF across API versions
+
+Apply `TakeHalfStepFence` with `dotnet run --project server/tools/Lucky5.Database -- migrate` before starting the new API against PostgreSQL. The migration keeps the legacy split flag set on later steps, including when the old API advances the board. The new API uses the persisted step to determine eligibility. Existing spent allowances remain spent on the current step. During a mixed-version window, send later-step TAKE HALF requests to the new API. Older nodes reject those requests and can still replay receipts already committed under the original command identity.
+
+Run `node tests/integration/lucky5-mixed-take-half.mjs` with the published cluster settings and `LUCKY5_LEGACY_RELEASE_DIRECTORY` pointing to the old published API. This exercises both directions of board advancement, late requests at the old REST aliases, and the new SignalR method against a shared disposable PostgreSQL database and Redis backplane. `TakeHalfDoubleUp(roundId)` remains the step-0 method. Later steps use `TakeHalfDoubleUpAtStep(roundId, expectedRoundIndex)`.
+
+Render QA uses ephemeral state, as described in the engineering plan. The checked-in Cloud Run and Azure deployment workflows configure one instance or replica with file snapshots. Keep those profiles to one writer and drain the old process before a new process opens its snapshot. The mixed-version guard applies to shared PostgreSQL. Keep the migration installed while either release may be serving the shared database. [QA and hosting plan](ONLINE_GAME_IMPLEMENTATION_PLAN.md)
+
 
 ### Migration and diagnostics
 

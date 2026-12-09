@@ -348,7 +348,7 @@ public static class StakeReservationTests
         await Xunit.Assert.ThrowsAsync<InvalidOperationException>(() => f.Service.TakeHalfAsync(f.UserId, round.RoundId, CancellationToken.None, 2));
         var won = await f.NewService().GuessDoubleUpAsync(f.UserId, round.RoundId, "Small", CancellationToken.None);
         Check(won.Status == "Win" && won.ChallengerCard?.Code == "AD" && won.CurrentRoundIndex == 3
-            && won.CurrentAmount == 408 && won.IsNoLoseActive && !round.TakeHalfUsed,
+            && won.CurrentAmount == 408 && won.IsNoLoseActive && round.TakeHalfUsed && !round.TakeHalfUsedOnCurrentStep,
             "A nonterminal Ace win must preserve protection and grant the next allowance.");
         await Xunit.Assert.ThrowsAsync<InvalidOperationException>(() => f.Service.TakeHalfAsync(f.UserId, round.RoundId, CancellationToken.None, 2));
         var half = await f.Service.TakeHalfAsync(f.UserId, round.RoundId, CancellationToken.None, 3);

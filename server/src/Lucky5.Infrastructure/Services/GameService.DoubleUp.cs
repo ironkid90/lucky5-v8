@@ -359,7 +359,10 @@ public sealed partial class GameService
 		{
 			case Lucky5DoubleUpOutcome.Win:
 				if (!resolution.Session.IsTerminal && resolution.Session.CurrentRoundIndex > previousRoundIndex)
-					round.TakeHalfUsed = false;
+				{
+					round.LastTakeHalfStep ??= round.TakeHalfUsed ? previousRoundIndex : -1;
+					round.TakeHalfUsed = true;
+				}
 				await store.SaveRoundAsync(round);
 				cursor = await store.AdvanceCabinetStateCursorAsync(userId, round.MachineId);
 				var winLuckyMult = resolution.Session.IsNoLoseActive
@@ -560,7 +563,7 @@ public sealed partial class GameService
 		var roundIndex = round.DoubleUpSession?.CurrentRoundIndex ?? 0;
 		if (expectedRoundIndex != roundIndex)
 			throw new InvalidOperationException("Double-up step changed. Restore the cabinet before taking half.");
-		if (round.TakeHalfUsed)
+		if (round.TakeHalfUsedOnCurrentStep)
 			throw new InvalidOperationException("Take-half already used this step");
 
 		var machine = await RequireMachineAsync(round.MachineId);
@@ -578,6 +581,7 @@ public sealed partial class GameService
 
 		// Update round state
 		round.TakeHalfUsed = true;
+		round.LastTakeHalfStep = roundIndex;
 		round.SettledAmount += half;
 
         await store.UpdateMachineSessionAsync(session);

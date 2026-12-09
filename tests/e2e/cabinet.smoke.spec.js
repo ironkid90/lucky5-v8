@@ -1918,4 +1918,90 @@ test.describe('TAKE HALF on each double-up step', () => {
         expect(await awardEntries(round)).toHaveLength(1);
         expect(errors).toEqual([]);
     });
+
+    test('reconciles TAKE HALF readiness from a current snapshot after a replayed guess', async ({ page }) => {
+        const fixture = cabinetFixture(page, 2);
+        const half = page.locator('#btn-take-half');
+        const score = page.locator('#btn-take-score');
+        const big = page.locator('#btn-big');
+        const credits = page.locator('#credits span');
+        const win = page.locator('#win-indicator');
+        const errors = [];
+        page.on('pageerror', error => errors.push(error.message));
+        await page.routeWebSocket(/\/CarrePokerGameHub(?:\?|$)/i, browser => {
+            const server = browser.connectToServer();
+            server.onMessage(message => {
+                if (typeof message !== 'string') return browser.send(message);
+                const replies = message.split('\x1e').filter(frame => !/"type"\s*:\s*1[,}]/.test(frame)).join('\x1e');
+                if (replies) browser.send(replies);
+            });
+        });
+        await fixture.signIn();
+        await fixture.openMachine(2);
+        await expect(win).toHaveText('WIN 101');
+        const round = (await fixture.readSnapshot()).hand.round_id;
+        const token = await page.evaluate(() => sessionStorage.getItem('lucky5_token'));
+        const started = fixture.commandResponse('double_up_start');
+        await half.click();
+        await started;
+        const switched = fixture.commandResponse('double_up_switch');
+        await page.getByRole('button', { name: 'SWITCH', exact: true }).click();
+        await switched;
+        await expect(big).toBeEnabled();
+
+        const readStarted = Promise.withResolvers();
+        const releaseRead = Promise.withResolvers();
+        await page.route('**/api/Game/machine/2/cabinet-snapshot', async route => {
+            const response = await route.fetch();
+            readStarted.resolve((await response.json()).data);
+            await releaseRead.promise;
+            await route.fulfill({ response });
+        }, { times: 1 });
+        await page.route(cabinetCommandPath, async route => {
+            expect(route.request().postDataJSON().command_type).toBe('double_up_guess');
+            const original = (await (await route.fetch()).json()).data;
+            expect(original.status).toBe('accepted');
+            expect(original.snapshot.credits.pending_win_amount).toBe('102');
+            const historical = await route.fetch();
+            const replay = (await historical.json()).data;
+            expect(replay.status).toBe('duplicate');
+            expect(replay.snapshot).toEqual(original.snapshot);
+            expect(replay.snapshot.buttons.find(button => button.id === 'take_half').enabled).toBe(true);
+
+            // Another authorized client spends the fresh step before this cabinet receives its old receipt.
+            const split = await page.request.post('/api/Game/double-up/take-half', {
+                headers: { Authorization: 'Bearer ' + token }, data: { roundId: round, expectedRoundIndex: 1 }
+            });
+            expect(split.ok()).toBe(true);
+            expect((await split.json()).data.currentAmount).toBe(51);
+            await route.fulfill({ response: historical });
+        }, { times: 1 });
+
+        try {
+            await big.click();
+            const fresh = await readStarted.promise;
+            expect(fresh.double_up.current_round_index).toBe(1);
+            expect(fresh.buttons.find(button => button.id === 'take_half').enabled).toBe(false);
+            expect(fresh.credits.machine_credits).toBe('101');
+            expect(fresh.credits.pending_win_amount).toBe('51');
+            await expect(half).toBeDisabled();
+            await expect(score).toBeDisabled();
+            await expect(credits).toHaveText('50');
+        } finally {
+            releaseRead.resolve();
+        }
+        await expect(score).toBeEnabled();
+        await expect(half).toBeDisabled();
+        await expect(credits).toHaveText('101');
+        await expect(win).toHaveText('WIN 51');
+        const collected = fixture.commandResponse('take_score');
+        await score.click();
+        expect((await (await collected).json()).data.snapshot.credits.pending_win_amount).toBe('0');
+        await expect(credits).toHaveText('152');
+        const history = await page.request.get('/api/Auth/MemberHistory', { headers: { Authorization: 'Bearer ' + token } });
+        const halves = (await history.json()).data.filter(entry => entry.type === 'TakeHalf' && entry.reference === round.replaceAll('-', ''));
+        expect(halves.map(entry => Number(entry.amount)).sort((a, b) => a - b)).toEqual([50, 51]);
+        expect(await fixture.awardEntries(round)).toHaveLength(1);
+        expect(errors).toEqual([]);
+    });
 });

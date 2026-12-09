@@ -45,8 +45,11 @@ if (Environment.GetEnvironmentVariable("LUCKY5_BROWSER_TAKE_HALF_FIXTURE") == "1
 {
     var store = factory.Services.GetRequiredService<InMemoryDataStore>();
     var tester = store.Users.Values.Single(user => user.Username == "tester");
-    var round = TakeHalfFixture.CreateRound(tester.Id, machineId: 1);
-    store.ActiveRounds[round.RoundId] = round;
+    foreach (var machineId in new[] { 1, 2 })
+    {
+        var round = TakeHalfFixture.CreateRound(tester.Id, machineId);
+        store.ActiveRounds[round.RoundId] = round;
+    }
 }
 Console.WriteLine($"Browser fixture available at {client.BaseAddress}");
 await Task.Delay(Timeout.InfiniteTimeSpan);
