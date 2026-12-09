@@ -141,6 +141,15 @@
     min-width: 0 !important;
 }
 
+#card-area .card-slot[aria-disabled="false"] {
+    cursor: pointer;
+}
+
+#card-area .card-slot[role="button"]:focus-visible {
+    outline: 2px solid var(--cabinet-amber);
+    outline-offset: 2px;
+}
+
 #game-screen.active #card-area.du-mode {
     display: grid !important;
     grid-template-columns: repeat(5, minmax(0, 1fr));

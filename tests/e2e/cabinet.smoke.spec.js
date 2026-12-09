@@ -5,11 +5,11 @@ const touchProfile = { viewport: pixel.viewport, isMobile: true, hasTouch: true,
 const cabinetCommandPath = '**/api/Game/cabinet/command';
 
 function cabinetFixture(page, defaultMachine, defaultFunding) {
-    const signIn = async () => {
+    const signIn = async (username = 'tester', password = 'password') => {
         await page.goto('/');
         await expect(page).toHaveTitle(/Lucky 5/);
-        await page.locator('#auth-username').fill('tester');
-        await page.locator('#auth-password').fill('password');
+        await page.locator('#auth-username').fill(username);
+        await page.locator('#auth-password').fill(password);
         await page.locator('#auth-submit').click();
         await expect(page.locator('#lobby-screen.active')).toBeVisible();
     };
@@ -28,7 +28,9 @@ function cabinetFixture(page, defaultMachine, defaultFunding) {
     const fundMachine = async (machine = defaultMachine, amount = defaultFunding) => {
         await page.locator('#btn-menu').click();
         await page.locator('#btn-cash-in').click();
-        await page.locator('#admin-modal-inputs input').fill(String(amount));
+        const input = page.locator('#admin-modal-inputs input');
+        await expect(input).toBeFocused();
+        await input.fill(String(amount));
         await page.locator('#admin-modal-btn-confirm').click();
         await expect.poll(async () => Number((await readSnapshot(machine)).credits.machine_credits)).toBe(amount);
     };
@@ -76,6 +78,89 @@ function cabinetFixture(page, defaultMachine, defaultFunding) {
     return { signIn, openMachine, readSnapshot, fundMachine, setHolds, commandResponse, awardEntries, drawAndSwitchToProtection };
 }
 
+async function activateCardFace(page, card, touch) {
+    await expect(card).toBeVisible();
+    const { x, y, width, height } = await card.boundingBox();
+    if (touch) await page.touchscreen.tap(x + width / 2, y + height / 2);
+    else await page.mouse.click(x + width / 2, y + height / 2);
+}
+
+async function exerciseCardHolds(page, fixture, dealt, touch, holdRequests) {
+    const { readSnapshot, commandResponse } = fixture;
+    const cards = page.locator('#card-area .card-slot');
+    const buttons = page.locator('.cab-hold');
+    let mask = await cards.evaluateAll(slots => slots.filter(slot => slot.classList.contains('held')).map(slot => Number(slot.dataset.slot)));
+    const toggleMask = index => {
+        mask = mask.includes(index) ? mask.filter(held => held !== index) : [...mask, index].sort();
+    };
+    const checkHolds = async () => {
+        await expect.poll(async () => (await readSnapshot()).hand.held_indexes.toSorted()).toEqual(mask);
+        for (let index = 0; index < 5; index++) {
+            const held = mask.includes(index);
+            await expect(cards.nth(index)).toHaveAttribute('aria-pressed', String(held));
+            expect(await cards.nth(index).evaluate(card => card.classList.contains('held'))).toBe(held);
+            expect(await buttons.nth(index).evaluate(button => button.classList.contains('active'))).toBe(held);
+        }
+    };
+    const assertToggle = async (index, activate) => {
+        const count = holdRequests.length;
+        const before = await readSnapshot();
+        const received = commandResponse('hold');
+        toggleMask(index);
+        await activate();
+        const response = await received;
+        expect((await response.json()).data.accepted).toBe(true);
+        const { round_id, hold_indexes } = response.request().postDataJSON().payload;
+        expect(round_id).toBe(dealt.hand.round_id);
+        expect(hold_indexes.toSorted()).toEqual(mask);
+        await checkHolds();
+        expect((await readSnapshot()).state_version).toBe(before.state_version + 1);
+        expect(holdRequests).toHaveLength(count + 1);
+    };
+
+    const firstCard = page.getByRole('button', { name: /^Hold card 1, .+ of .+$/ });
+    await assertToggle(0, () => activateCardFace(page, cards.first().locator('.card-front'), touch));
+    await expect(firstCard).toHaveAttribute('tabindex', '0');
+    await assertToggle(0, () => buttons.first().click());
+    if (!touch) {
+        await firstCard.focus();
+        await page.keyboard.press('Tab');
+        const secondCard = page.getByRole('button', { name: /^Hold card 2, / });
+        await expect(secondCard).toBeFocused();
+        await assertToggle(1, () => page.keyboard.press('Enter'));
+        await expect(secondCard).toBeFocused();
+        await assertToggle(1, () => page.keyboard.press('Space'));
+    }
+
+    // Commit a hold through the local API but lose its reply. Reload must replay the original envelope.
+    const committed = Promise.withResolvers();
+    const failed = page.waitForEvent('requestfailed', request => request.postDataJSON()?.command_type === 'hold');
+    const dropHoldReply = async route => {
+        if (route.request().postDataJSON().command_type !== 'hold') return route.continue();
+        const response = await route.fetch();
+        expect((await response.json()).data.accepted).toBe(true);
+        await route.abort('failed');
+        committed.resolve(route.request().postDataJSON());
+    };
+    await page.route(cabinetCommandPath, dropHoldReply, { times: 1 });
+    const beforeLoss = await readSnapshot();
+    toggleMask(0);
+    await activateCardFace(page, firstCard.locator('.card-front'), touch);
+    const original = await committed.promise;
+    await failed;
+    const replayed = commandResponse('hold');
+    await page.reload();
+    const replay = await replayed;
+    expect(replay.request().postDataJSON()).toEqual(original);
+    expect((await replay.json()).data.status).toBe('duplicate');
+    await expect(firstCard).toBeEnabled();
+    await checkHolds();
+    const recovered = await readSnapshot();
+    expect(recovered.hand.round_id).toBe(dealt.hand.round_id);
+    expect(recovered.state_version).toBe(beforeLoss.state_version + 1);
+    await assertToggle(0, () => activateCardFace(page, firstCard.locator('.card-front'), touch));
+}
+
 // Run against an isolated Development host with the seeded tester and empty seats.
 for (const scenario of [
     { name: 'Desktop with a partial draw ante', profile: {}, machine: 1, funding: 2650, stake: 2500 },
@@ -102,8 +187,9 @@ for (const scenario of [
                     });
                 });
             }
+            const fixture = cabinetFixture(page, scenario.machine, scenario.funding);
             const { signIn, openMachine, readSnapshot, fundMachine, setHolds, commandResponse, awardEntries,
-                drawAndSwitchToProtection } = cabinetFixture(page, scenario.machine, scenario.funding);
+                drawAndSwitchToProtection } = fixture;
             await signIn();
             await openMachine(scenario.machine);
 
@@ -150,11 +236,38 @@ for (const scenario of [
                 .map(row => row.dataset.hand));
             expect(overlappingPayouts).toEqual([]);
 
+            const checkCardInput = !scenario.deterministicWin && process.env.LUCKY5_BROWSER_FIXTURE === '1';
+            const touch = Boolean(scenario.profile.hasTouch);
+            const cardFace = page.locator('#card-area .card-slot .card-front').first();
+            const holdRequests = [];
+            if (checkCardInput) {
+                page.on('request', request => {
+                    if (request.method() !== 'POST' || !request.url().toLowerCase().endsWith('/api/game/cabinet/command')) return;
+                    const command = request.postDataJSON();
+                    if (command.command_type === 'hold') holdRequests.push(command);
+                });
+                // Keep the input lock after the faces are visible, until the test releases reveal completion.
+                await page.evaluate(() => {
+                    const dealCards = CabinetStage.dealCards;
+                    CabinetStage.dealCards = (cards, complete) => {
+                        CabinetStage.dealCards = dealCards;
+                        dealCards(cards, () => { window.finishTestReveal = complete; });
+                    };
+                });
+            }
             await deal.click();
             await expect.poll(async () => (await readSnapshot()).game_state).toBe('hold');
             const dealt = await readSnapshot();
             expect(Number(dealt.credits.reserved_stake)).toBe(0);
             expect(Number(dealt.credits.machine_credits)).toBe(remainder);
+            if (checkCardInput) {
+                await page.waitForFunction(() => typeof window.finishTestReveal === 'function');
+                await expect(deal).toBeDisabled();
+                await activateCardFace(page, cardFace, touch);
+                expect((await readSnapshot()).state_version).toBe(dealt.state_version);
+                expect(holdRequests).toEqual([]);
+                await page.evaluate(() => window.finishTestReveal());
+            }
             await expect(deal).toBeEnabled({ timeout: 15000 });
             const handBounds = await page.locator('#card-area').evaluate(stage => {
                 const { left, right } = stage.getBoundingClientRect();
@@ -164,12 +277,68 @@ for (const scenario of [
                 });
             });
             expect(handBounds).toEqual([true, true, true, true, true]);
+            if (checkCardInput) await exerciseCardHolds(page, fixture, dealt, touch, holdRequests);
+            if (checkCardInput && remainder > 0) {
+                const spectator = await page.context().browser().newPage({ baseURL: page.url(), ...touchProfile });
+                spectator.on('pageerror', error => pageErrors.push(error.message));
+                try {
+                    const watch = cabinetFixture(spectator, scenario.machine);
+                    await watch.signIn('admin', 'admin123');
+                    await watch.openMachine(scenario.machine);
+                    await expect(spectator.locator('#game-message')).toHaveText('SPECTATOR MODE');
+                    // A further hold broadcasts the live hand to the spectator after joining.
+                    const broadcast = commandResponse('hold');
+                    await activateCardFace(page, cardFace, touch);
+                    expect((await (await broadcast).json()).data.accepted).toBe(true);
+                    const watchedCard = spectator.locator('#card-area .card-slot .card-front').first();
+                    await expect(watchedCard).toBeVisible();
+                    await expect(spectator.locator('.cab-hold').first()).toBeDisabled();
+                    await expect(spectator.locator('#card-area').getByRole('button', { name: /^Hold card/ })).toHaveCount(0);
+                    const watched = [];
+                    spectator.on('request', request => {
+                        if (request.method() === 'POST' && request.url().toLowerCase().endsWith('/api/game/cabinet/command')) {
+                            watched.push(request.postDataJSON());
+                        }
+                    });
+                    const before = await readSnapshot();
+                    await activateCardFace(spectator, watchedCard, true);
+                    expect((await readSnapshot()).state_version).toBe(before.state_version);
+                    expect(watched).toEqual([]);
+                } finally {
+                    await spectator.close();
+                }
+            }
             const hold = page.locator('.cab-hold[data-index="0"]');
             await setHolds(scenario.deterministicWin ? dealt.hand.advised_holds : [0]);
             if (!scenario.deterministicWin) await expect(hold).toHaveClass(/\bactive\b/);
+            const drawStarted = Promise.withResolvers();
+            const sendDraw = Promise.withResolvers();
+            const holdDraw = async route => {
+                if (route.request().postDataJSON().command_type === 'draw') {
+                    drawStarted.resolve();
+                    await sendDraw.promise;
+                }
+                await route.continue();
+            };
+            if (checkCardInput) await page.route(cabinetCommandPath, holdDraw);
             const drawn = commandResponse('draw');
             await deal.click();
+            if (checkCardInput) {
+                try {
+                    await drawStarted.promise;
+                    const count = holdRequests.length;
+                    await expect(page.locator('#card-area').getByRole('button', { name: /^Hold card/ })).toHaveCount(0);
+                    await activateCardFace(page, cardFace, touch);
+                    expect(holdRequests).toHaveLength(count);
+                } finally {
+                    sendDraw.resolve();
+                }
+            }
             const response = await drawn;
+            if (checkCardInput) {
+                await page.unroute(cabinetCommandPath, holdDraw);
+                expect(response.request().postDataJSON().payload.hold_indexes).toEqual([0]);
+            }
             expect(response.ok()).toBeTruthy();
             const result = (await response.json()).data.action_result;
             const ante = Math.min(remainder, scenario.stake);
@@ -618,7 +787,7 @@ for (const scenario of [
 }
 
 test.describe('TAKE SCORE departure', () => {
-    test.use(touchProfile);
+    test.use({ ...touchProfile, baseURL: 'http://127.0.0.1:5076' });
     test.skip(process.env.LUCKY5_BROWSER_FIXTURE !== '1', 'Requires the isolated entropy fixture');
 
     for (const { phase, wrappers = false } of [
@@ -648,6 +817,9 @@ test.describe('TAKE SCORE departure', () => {
             };
             const pendingScore = () => page.evaluate(() => JSON.parse(sessionStorage.getItem('lucky5_command:tester:3')));
             await signIn();
+            const nextCabinetBefore = await readSnapshot(1);
+            expect(nextCabinetBefore.game_state).toBe('idle');
+            expect(Number(nextCabinetBefore.credits.machine_credits)).toBe(0);
             await openMachine(3);
             await expect(bet).toBeEnabled();
             await fundMachine();
@@ -842,6 +1014,437 @@ test.describe('TAKE SCORE departure', () => {
                 amount: Number(before.credits.pending_win_amount)
             })]);
             expect(pageErrors).toEqual([]);
+        });
+    }
+});
+
+test.describe('Cabinet keyboard focus', () => {
+    test.skip(process.env.LUCKY5_BROWSER_FIXTURE !== '1', 'Requires the isolated funded fixture');
+    test.use({ baseURL: 'http://127.0.0.1:5075' });
+
+    test('keeps Leave Game confirmation and pending departure from sending a HOLD', async ({ page }) => {
+        const { signIn, openMachine, fundMachine, readSnapshot } = cabinetFixture(page, 2, 650);
+        const menu = page.getByRole('button', { name: 'Menu', exact: true });
+        const back = page.locator('#game-back-lobby');
+        const modal = page.locator('#admin-modal-container');
+        const yes = modal.locator('#admin-modal-btn-confirm');
+        const no = modal.locator('#admin-modal-btn-cancel');
+        const holdKey = page.locator('.cab-hold[data-index="0"]');
+        const holdRequests = [];
+        const pageErrors = [];
+        page.on('pageerror', error => pageErrors.push(error.message));
+        page.on('request', request => {
+            if (request.method() !== 'POST' || !request.url().toLowerCase().endsWith('/api/game/cabinet/command')) return;
+            const command = request.postDataJSON();
+            if (command.command_type === 'hold') holdRequests.push(command);
+        });
+        const openLeave = async () => {
+            await menu.click();
+            await back.click();
+            await expect(yes).toBeFocused();
+        };
+
+        await signIn('admin', 'admin123');
+        await openMachine(2);
+        await fundMachine();
+        await page.locator('#btn-bet').click();
+        await page.locator('#btn-deal').click();
+        const card = page.getByRole('button', { name: /^Hold card 1, / });
+        await expect(card).toBeEnabled({ timeout: 15000 });
+        const before = await readSnapshot();
+
+        const reset = page.locator('#btn-reset-machine');
+        await menu.click();
+        await reset.click();
+        await expect(yes).toBeFocused();
+        await expect(holdKey).toBeDisabled();
+        await expect(card).toBeDisabled();
+        await card.evaluate(element => element.focus());
+        await expect(yes).toBeFocused();
+        await page.keyboard.press('Escape');
+        await expect(modal).toBeHidden();
+        await expect(reset).toBeFocused();
+        await page.locator('#btn-close-menu').click();
+
+        await openLeave();
+        await expect(modal).toHaveRole('dialog');
+        await expect(holdKey).toBeDisabled();
+        await page.keyboard.press('Shift+Tab');
+        await expect(no).toBeFocused();
+        await page.keyboard.press('Shift+Tab');
+        await expect(yes).toBeFocused();
+        await page.keyboard.press('Tab');
+        await expect(no).toBeFocused();
+        await page.keyboard.press('Enter');
+        await expect(modal).toBeHidden();
+        await expect(menu).toBeFocused();
+        await expect(card).toBeEnabled();
+
+        await openLeave();
+        await modal.locator('#admin-modal-message').click();
+        await page.keyboard.press('Escape');
+        await expect(modal).toBeHidden();
+        await expect(menu).toBeFocused();
+        await expect(holdKey).toBeEnabled();
+
+        const departure = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        const snapshotPath = '**/api/Game/machine/2/cabinet-snapshot';
+        await openLeave();
+        await page.route(snapshotPath, async route => {
+            const response = await route.fetch();
+            departure.resolve();
+            await release.promise;
+            await route.fulfill({ response });
+        }, { times: 1 });
+        try {
+            await page.keyboard.press('Tab');
+            await page.keyboard.press('Tab');
+            await expect(yes).toBeFocused();
+            await page.keyboard.press('Enter');
+            await departure.promise;
+            await expect(modal).toBeHidden();
+            await expect(page.locator('#game-screen.active')).toBeVisible();
+            await expect(holdKey).toBeDisabled();
+            await page.keyboard.press('Tab');
+            await page.keyboard.press('Enter');
+            await page.keyboard.press('Space');
+            const pending = await readSnapshot();
+            expect(pending.state_version).toBe(before.state_version);
+            expect(pending.hand.held_indexes).toEqual(before.hand.held_indexes);
+            expect(holdRequests).toEqual([]);
+        } finally {
+            release.resolve();
+        }
+        await expect(page.locator('#lobby-screen.active')).toBeVisible();
+        expect(holdRequests).toEqual([]);
+        expect(pageErrors).toEqual([]);
+    });
+
+    test('retains the focused fallback card across confirmed HOLD snapshots', async ({ page }) => {
+        const { signIn, openMachine, fundMachine, readSnapshot, commandResponse } = cabinetFixture(page, 1, 2500);
+        await signIn('admin', 'admin123');
+        await openMachine(1);
+        await fundMachine();
+        await page.evaluate(() => {
+            const config = window.GAME_CONFIG;
+            window.GAME_CONFIG = { ...config, features: { ...config.features, enableCabinetStage: false } };
+        });
+        await page.locator('#btn-bet').click();
+        await page.locator('#btn-deal').click();
+        const card = page.getByRole('button', { name: /^Hold card 1, / });
+        await expect(card).toBeEnabled({ timeout: 15000 });
+        await expect(card.locator('img[alt="card"]')).toBeVisible();
+        await expect(page.getByRole('button', { name: 'Hold card 5, 10 of hearts' })).toBeVisible();
+        const alternateLabels = await page.evaluate(() => {
+            const original = cards[0].code;
+            const cardSlot = document.querySelector('#card-area .card-slot');
+            try {
+                // Exercise label handling for legacy or unrecognized codes without changing the fixture deck.
+                return ['JokerW', '15J'].map(code => {
+                    cards[0].code = code;
+                    updateCardHoldControls(false);
+                    return cardSlot.getAttribute('aria-label');
+                });
+            } finally {
+                cards[0].code = original;
+                updateCardHoldControls(false);
+            }
+        });
+        expect(alternateLabels).toEqual(['Hold card 1, joker', 'Hold card 1']);
+        await card.focus();
+        for (const key of ['Enter', 'Space']) {
+            const before = await readSnapshot();
+            const held = commandResponse('hold');
+            await page.keyboard.press(key);
+            const receipt = (await (await held).json()).data;
+            expect(receipt.accepted).toBe(true);
+            expect(receipt.snapshot.hand.round_id).toBe(before.hand.round_id);
+            expect(receipt.snapshot.state_version).toBe(before.state_version + 1);
+            await expect(card).toBeFocused();
+            // Space on the same focused slot is a separate press after the scan debounce.
+            await page.evaluate(() => new Promise(resolve => CabinetClock.delayTicks(4, resolve)));
+        }
+        await page.locator('#btn-menu').click();
+        await page.locator('#game-back-lobby').click();
+        await page.locator('#admin-modal-btn-confirm').click();
+        await expect(page.locator('#lobby-screen.active')).toBeVisible();
+    });
+
+    for (const scenario of [
+        { label: 'committed HOLD and a different physical HOLD', machine: 1, funding: 2500, committed: true },
+        { label: 'precommit loss and a different card HOLD after a failed refresh', machine: 2, funding: 650, committed: false },
+        { label: 'committed HOLD and immediate DRAW', machine: 3, funding: 10000, committed: true, draw: true }
+    ]) {
+        test(`recovers ${scenario.label} without reloading`, async ({ page }) => {
+            const { signIn, openMachine, fundMachine, readSnapshot, commandResponse } = cabinetFixture(page, scenario.machine, scenario.funding);
+            let muteRealtime = false;
+            await page.routeWebSocket(/\/CarrePokerGameHub(?:\?|$)/i, socket => {
+                const server = socket.connectToServer();
+                server.onMessage(message => {
+                    if (!muteRealtime || typeof message !== 'string') return socket.send(message);
+                    const replies = message.split('\x1e').filter(frame => !/"type"\s*:\s*1[,}]/.test(frame)).join('\x1e');
+                    if (replies) socket.send(replies);
+                });
+            });
+            await signIn();
+            await openMachine(scenario.machine);
+            await fundMachine();
+            await page.locator('#btn-bet').click();
+            const deal = page.locator('#btn-deal');
+            await deal.click();
+            await expect.poll(async () => (await readSnapshot()).game_state).toBe('hold');
+            await expect(deal).toBeEnabled({ timeout: 15000 });
+            const before = await readSnapshot();
+            const cards = page.locator('#card-area .card-slot');
+            const keys = page.locator('.cab-hold');
+            const initialMask = await cards.evaluateAll(slots => slots.filter(slot => slot.classList.contains('held')).map(slot => Number(slot.dataset.slot)));
+            const toggle = (mask, index) => mask.includes(index) ? mask.filter(held => held !== index) : [...mask, index].sort();
+            const firstMask = toggle(initialMask, 0);
+            const nextMask = scenario.draw ? firstMask : toggle(firstMask, 1);
+            const commands = [];
+            const receipts = [];
+            const errors = [];
+            let navigations = 0;
+            page.on('pageerror', error => errors.push(error.message));
+            page.on('framenavigated', frame => { if (frame === page.mainFrame()) navigations++; });
+            page.on('request', request => {
+                if (request.method() === 'POST' && request.url().toLowerCase().endsWith('/api/game/cabinet/command')) {
+                    commands.push(request.postDataJSON());
+                }
+            });
+            page.on('response', async response => {
+                if (response.request().method() !== 'POST' || !response.url().toLowerCase().endsWith('/api/game/cabinet/command')) return;
+                receipts.push((await response.json()).data);
+            });
+            muteRealtime = true;
+
+            await page.route(cabinetCommandPath, async route => {
+                if (scenario.committed) {
+                    const response = await route.fetch();
+                    expect((await response.json()).data.accepted).toBe(true);
+                }
+                await route.abort('failed');
+            }, { times: 1 });
+            const lost = page.waitForEvent('requestfailed', request => request.postDataJSON()?.command_type === 'hold');
+            if (scenario.committed) await cards.first().click();
+            else await keys.first().click();
+            await lost;
+            await expect(deal).toBeEnabled();
+            const afterLoss = await readSnapshot();
+            expect(afterLoss.state_version).toBe(before.state_version + Number(scenario.committed));
+            expect(afterLoss.hand.held_indexes.toSorted()).toEqual(scenario.committed ? firstMask : before.hand.held_indexes.toSorted());
+            expect(commands).toHaveLength(1);
+            expect(commands[0].payload.hold_indexes.toSorted()).toEqual(firstMask);
+
+            if (!scenario.committed) {
+                // A received replay receipt is insufficient when the current snapshot read fails.
+                const snapshotPath = `**/api/Game/machine/${scenario.machine}/cabinet-snapshot`;
+                await page.route(snapshotPath, route => route.abort('failed'), { times: 1 });
+                await cards.nth(1).click();
+                await expect(page.locator('#game-message')).toHaveText('SYNCING CABINET - TRY AGAIN');
+                await expect(deal).toBeEnabled();
+                expect(commands).toHaveLength(2);
+                await page.evaluate(() => new Promise(resolve => CabinetClock.delayTicks(4, resolve)));
+            }
+            if (!scenario.draw) {
+                if (scenario.committed) await keys.nth(1).click();
+                else await cards.nth(1).click();
+                await expect.poll(() => receipts.length).toBe(2);
+                expect(commands).toHaveLength(3);
+                expect(commands[2].command_id).not.toBe(commands[0].command_id);
+                expect(commands[2].payload.hold_indexes.toSorted()).toEqual(nextMask);
+                expect(receipts[1].status).toBe('accepted');
+                expect(receipts[1].state_version).toBe(before.state_version + 2);
+                expect((await readSnapshot()).hand.held_indexes.toSorted()).toEqual(nextMask);
+                for (let index = 0; index < 5; index++) {
+                    await expect(cards.nth(index)).toHaveAttribute('aria-pressed', String(nextMask.includes(index)));
+                }
+            }
+            const drawResult = commandResponse('draw');
+            await deal.click();
+            const draw = await drawResult;
+            const receipt = (await draw.json()).data;
+            const command = draw.request().postDataJSON();
+            expect(command.command_id).not.toBe(commands[0].command_id);
+            expect(command.command_id).not.toBe(commands.at(-2).command_id);
+            expect(command.payload.round_id).toBe(before.hand.round_id);
+            expect(command.payload.hold_indexes.toSorted()).toEqual(nextMask);
+            expect(receipt.status).toBe('accepted');
+            expect(receipt.state_version).toBe(before.state_version + (scenario.draw ? 2 : 3));
+            expect(commands).toHaveLength(scenario.draw ? 3 : 4);
+            expect(commands[1]).toEqual(commands[0]);
+            expect(receipts[0].status).toBe(scenario.committed ? 'duplicate' : 'accepted');
+            expect(receipts[0].state_version).toBe(before.state_version + 1);
+            expect(navigations).toBe(0);
+            expect(errors).toEqual([]);
+        });
+    }
+});
+
+test.describe('HOLD after SignalR reconnect', () => {
+    test.skip(process.env.LUCKY5_BROWSER_FIXTURE !== '1', 'Requires the isolated funded fixture');
+    test.use({ baseURL: 'http://127.0.0.1:5077' });
+
+    for (const scenario of [
+        { label: 'reconciles the hand before the next HOLD', action: 'hold', machine: 1, funding: 2650, mask: [0, 1] },
+        { label: 'reconciles the hand before the next DRAW', action: 'draw', machine: 2, funding: 5100, mask: [0] },
+        { label: 'keeps an already drawn hand settled', action: 'draw', machine: 3, funding: 10100, alreadyDrawn: true }
+    ]) {
+        test(scenario.label, async ({ page }) => {
+            const { signIn, openMachine, fundMachine, readSnapshot, commandResponse, setHolds } = cabinetFixture(page, scenario.machine, scenario.funding);
+            let socket;
+            let connections = 0;
+            let missedUpdates = 0;
+            let missRealtime = false;
+            await page.routeWebSocket(/\/CarrePokerGameHub(?:\?|$)/i, browser => {
+                socket = browser;
+                connections++;
+                const server = browser.connectToServer();
+                server.onMessage(message => {
+                    if (!missRealtime || typeof message !== 'string') return browser.send(message);
+                    const replies = message.split('\x1e').filter(frame => {
+                        if (!/"type"\s*:\s*1[,}]/.test(frame)) return true;
+                        missedUpdates++;
+                        return false;
+                    }).join('\x1e');
+                    if (replies) browser.send(replies);
+                });
+            });
+            await signIn();
+            await openMachine(scenario.machine);
+            await fundMachine();
+            await page.locator('#btn-bet').click();
+            const deal = page.locator('#btn-deal');
+            await deal.click();
+            await expect.poll(async () => (await readSnapshot()).game_state).toBe('hold');
+            await expect(deal).toBeEnabled({ timeout: 15000 });
+            if (scenario.alreadyDrawn) {
+                await setHolds([]);
+                await page.evaluate(() => new Promise(resolve => CabinetClock.delayTicks(4, resolve)));
+            }
+            const cards = page.locator('#card-area .card-slot');
+            const keys = page.locator('.cab-hold');
+            const initial = await readSnapshot();
+            expect(initial.hand.held_indexes).toEqual([]);
+            const commands = [];
+            const errors = [];
+            const snapshotPath = `**/api/Game/machine/${scenario.machine}/cabinet-snapshot`;
+            let failedReads = 0;
+            let staleReads = 0;
+            let snapshotMode = 'offline';
+            let navigations = 0;
+            page.on('pageerror', error => errors.push(error.message));
+            page.on('framenavigated', frame => { if (frame === page.mainFrame()) navigations++; });
+            page.on('request', request => {
+                if (request.method() === 'POST' && request.url().toLowerCase().endsWith('/api/game/cabinet/command')) {
+                    commands.push(request.postDataJSON());
+                }
+            });
+            missRealtime = true;
+            let committed;
+            await page.route(cabinetCommandPath, async route => {
+                committed = (await (await route.fetch()).json()).data;
+                await route.abort('failed');
+            }, { times: 1 });
+            const lost = page.waitForEvent('requestfailed', request => request.postDataJSON()?.command_type === 'hold');
+            await keys.first().click();
+            await lost;
+            await expect(deal).toBeEnabled();
+            expect(committed.status).toBe('accepted');
+            expect(committed.snapshot.hand.held_indexes).toEqual([0]);
+            expect(committed.state_version).toBe(initial.state_version + 1);
+            expect(await keys.first().evaluate(key => key.classList.contains('active'))).toBe(false);
+
+            await page.route(snapshotPath, async route => {
+                if (snapshotMode === 'offline') {
+                    failedReads++;
+                    await route.abort('failed');
+                } else if (snapshotMode === 'stale') {
+                    staleReads++;
+                    // A successful HTTP response below the receipt's version cannot clear the refresh requirement.
+                    await route.fulfill({ json: { success: true, data: initial } });
+                } else {
+                    await route.continue();
+                }
+            });
+            const replayed = commandResponse('hold');
+            const firstSocket = socket;
+            await firstSocket.close({ code: 1011, reason: 'local reconnect fixture' });
+            const replay = await replayed;
+            expect((await replay.json()).data.status).toBe('duplicate');
+            expect(replay.request().postDataJSON()).toEqual(commands[0]);
+            await expect.poll(() => failedReads).toBe(3);
+            expect(connections).toBeGreaterThan(1);
+            expect(missedUpdates).toBeGreaterThan(0);
+            expect(commands).toHaveLength(2);
+
+            const action = scenario.action === 'draw' ? deal : cards.nth(1);
+            for (const mode of ['offline', 'stale']) {
+                snapshotMode = mode;
+                await action.click();
+                if (mode === 'stale') await expect.poll(() => staleReads).toBe(1);
+                await expect(page.locator('#game-message')).toHaveText('SYNCING CABINET - TRY AGAIN');
+                await expect(action).toBeEnabled();
+                expect(commands).toHaveLength(2);
+                await page.evaluate(() => new Promise(resolve => CabinetClock.delayTicks(4, resolve)));
+            }
+            expect(failedReads).toBe(4);
+
+            snapshotMode = 'fresh';
+            if (scenario.alreadyDrawn) {
+                // Finish the draw on the local API while the cabinet is still missing updates.
+                const token = await page.evaluate(() => sessionStorage.getItem('lucky5_token'));
+                const id = crypto.randomUUID();
+                const remoteDraw = await page.request.post('/api/Game/cabinet/command', {
+                    headers: { Authorization: `Bearer ${token}` },
+                    data: {
+                        ...commands[0], command_id: id, idempotency_key: id, command_type: 'draw',
+                        expected_state_version: committed.state_version,
+                        client_sequence_number: commands[0].client_sequence_number + 1,
+                        sent_at_utc: new Date().toISOString(),
+                        payload: { round_id: initial.hand.round_id, hold_indexes: [0] }
+                    }
+                });
+                const result = (await remoteDraw.json()).data;
+                expect(result.status).toBe('accepted');
+                expect(result.action_result.chargedDrawAnte).toBe(100);
+                expect(result.state_version).toBe(initial.state_version + 2);
+                await action.click();
+                await expect(page.getByRole('button', { name: /^Hold card/ })).toHaveCount(0);
+                const latest = await readSnapshot();
+                expect(latest.state_version).toBe(result.state_version);
+                expect(latest.game_state).toBe(result.snapshot.game_state);
+                expect(commands).toHaveLength(2);
+                expect(navigations).toBe(0);
+                expect(errors).toEqual([]);
+                return;
+            }
+            if (scenario.action === 'hold') {
+                // The first successful background read restores the mask and permits the next input.
+                await socket.close({ code: 1011, reason: 'local reconnect fixture' });
+                await expect(cards.first()).toHaveAttribute('aria-pressed', 'true', { timeout: 15000 });
+                snapshotMode = 'offline';
+            }
+            const applied = commandResponse(scenario.action);
+            await action.click();
+            const response = await applied;
+            const result = (await response.json()).data;
+            const request = response.request().postDataJSON();
+            expect(request.command_id).not.toBe(commands[0].command_id);
+            expect(request.payload.round_id).toBe(initial.hand.round_id);
+            expect(request.payload.hold_indexes.toSorted()).toEqual(scenario.mask);
+            expect(result.status).toBe('accepted');
+            expect(result.state_version).toBe(initial.state_version + 2);
+            if (scenario.action === 'draw') {
+                expect(result.action_result.chargedDrawAnte).toBe(100);
+                expect(Number(result.snapshot.credits.machine_credits)).toBe(0);
+            } else {
+                expect(result.snapshot.hand.held_indexes.toSorted()).toEqual(scenario.mask);
+            }
+            expect(commands).toHaveLength(3);
+            expect(navigations).toBe(0);
+            expect(errors).toEqual([]);
         });
     }
 });

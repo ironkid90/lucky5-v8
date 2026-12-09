@@ -23,6 +23,8 @@ function runtime() {
         sessionStorage: { getItem: k => storage.get(k), setItem: (k,v) => storage.set(k,v), removeItem: k => storage.delete(k) },
         currentUsername: 'player', machineId: 1, clientStateVersion: 0, clientSequenceNumber: 0, cabinetSessionId: null, _lastAppliedStateVersion: 0,
         _pendingCabinetCommand: null, _cabinetCommandBusy: false, _stageAnimations: 0, _deferredCabinetSnapshot: null,
+        holdInputRecovery: null, holdNeedsSnapshot: false, cabinetModalOpen: false, cabinetDeparturePending: false,
+        takeScoreAnimating: false, isSpectatorMode: false,
         reservedStake: 0, reservationId: null, reservationExpiresUtc: null, currentBet: 0, lastPlayedStake: 0, repeatStake: 0,
         balance: 200, walletBalance: 0, gameState: 'idle', currentHandRank: null,
         jackpotRankArmed: false, betRampRunning: false, _actionLock: false, jackpotDrainActive: false,
@@ -47,9 +49,9 @@ function runtime() {
         'updateWinIndicator', 'hideDuInfo', 'hideIdleTitle', 'resetDoubleUpPanelState', 'updateWinAmountDisplay', 'applyAutoHold', 'showIdleTitle']) c[n] = () => {};
     c.window = c;
     vm.createContext(c);
-    vm.runInContext(['syncStakeReservation', 'pendingCommandStorageKey', 'savePendingCabinetCommand', 'submitCabinetCommand',
-        'recoverPendingCabinetCommand', 'applyCabinetSnapshot', 'receiveCabinetSnapshot', 'fetchAndRestoreFromSnapshot',
-        'cancelStakeReservation', 'doBet', 'doDeal', 'leaveMachine'].map(declaration).join('\n'), c);
+    vm.runInContext(['syncStakeReservation', 'pendingCommandStorageKey', 'readPendingCabinetCommand', 'savePendingCabinetCommand', 'submitCabinetCommand',
+        'recoverPendingCabinetCommand', 'applyCabinetSnapshot', 'receiveCabinetSnapshot', 'fetchAndRestoreFromSnapshot', 'applyFreshCabinetSnapshot',
+        'cabinetInputsLocked', 'needsHoldRecovery', 'cancelStakeReservation', 'doBet', 'doDeal', 'leaveMachine'].map(declaration).join('\n'), c);
     return c;
 }
 test('BET reserves server credits before DEAL and mirrors the server reservation', async () => {
