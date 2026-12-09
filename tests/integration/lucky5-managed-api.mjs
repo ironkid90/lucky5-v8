@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-export async function startPublishedCluster(roots, directory) {
+export async function startPublishedCluster(roots, directory, secondDirectory = directory, beforeFirstReady) {
     assert(process.env.LUCKY5_DATABASE_CONNECTION, 'Set the disposable PostgreSQL connection');
     assert(process.env.ConnectionStrings__SignalR, 'Set the disposable Redis backplane');
     assert(process.env.JWT__SIGNING_KEY, 'Set a signing key for the test processes');
@@ -13,10 +13,11 @@ export async function startPublishedCluster(roots, directory) {
         'Use two distinct HTTP ports on 127.0.0.1');
     const children = new Map();
 
-    async function start(index) {
+    async function start(index, beforeReady) {
         let recentOutput = '';
-        const child = spawn('dotnet', [resolve(directory, 'Lucky5.Api.dll')], {
-            cwd: directory,
+        const release = index === 0 ? directory : secondDirectory;
+        const child = spawn('dotnet', [resolve(release, 'Lucky5.Api.dll')], {
+            cwd: release,
             env: {
                 ...process.env,
                 PORT: roots[index].port,
@@ -40,7 +41,10 @@ export async function startPublishedCluster(roots, directory) {
             }
             throw new Error('Published API did not become ready on ' + health + '\n' + recentOutput);
         }
-        await Promise.race([waitForReadiness(), failedSpawn]);
+        await Promise.race([(async () => {
+            await beforeReady?.();
+            await waitForReadiness();
+        })(), failedSpawn]);
     }
 
     async function stop(index, signal = 'SIGTERM') {
@@ -57,7 +61,7 @@ export async function startPublishedCluster(roots, directory) {
     }
 
     try {
-        await Promise.all([start(0), start(1)]);
+        await Promise.all([start(0, beforeFirstReady), start(1)]);
     } catch (error) {
         await stopAll();
         throw error;
@@ -99,5 +103,5 @@ export async function startPublishedCluster(roots, directory) {
             await new Promise((done, reject) => proxy.close(error => error ? reject(error) : done()));
         }
     }
-    return { loseCommittedReply, restartFirst: () => start(0), stop: stopAll };
+    return { loseCommittedReply, restartFirst: () => start(0), stopFirst: () => stop(0), stop: stopAll };
 }

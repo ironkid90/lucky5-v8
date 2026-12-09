@@ -27,7 +27,15 @@ public sealed class GameRound
 
     public bool IsCompleted { get; set; }
     public bool EnteredDoubleUp { get; set; }
+    // Legacy writers read this flag as a whole-hand guard. Keep it set once a
+    // split occurs or the board advances beyond step 0.
     public bool TakeHalfUsed { get; set; }
+    public int? LastTakeHalfStep { get; set; }
+
+    [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+    public bool TakeHalfUsedOnCurrentStep => LastTakeHalfStep is int step
+        ? step == (DoubleUpSession?.CurrentRoundIndex ?? 0)
+        : TakeHalfUsed;
     public PokerCard? DoubleUpCard { get; set; }
     public DistributionMode DistributionMode { get; set; } = DistributionMode.Neutral;
     public ulong RoundEntropySeed { get; set; }

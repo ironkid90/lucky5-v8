@@ -248,7 +248,7 @@ Earlier docs and DTOs treated the double-up as: *one dealer card, player picks B
 
 - `BIG` / `SMALL` — guess for the next card.
 - `TAKE SCORE` — bank the current double-up amount + any paytable bonuses earned so far; return to idle.
-- `TAKE HALF` — partial cashout (rules-dependent).
+- `TAKE HALF` — once per double-up step while more than one credit is pending. It credits half rounded down and keeps the remainder pending. The pre-board win and opening step share the same allowance. Only a successful guess that advances to a playable step restores it.
 - `MENU` — open menu overlay (does not abandon the round).
 
 ### 6.4 The "5 ♠ NEVER LOSE WHEN BUYING" rule

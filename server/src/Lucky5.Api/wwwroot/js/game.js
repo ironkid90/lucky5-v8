@@ -112,12 +112,13 @@ let duHighlightHandRank = null;
 let duBoardBonusAmount = 0;
 let duCurrentBonusAmount = 0;
 let duSlotIndex = 0;
+let duRoundIndex = 0;
 let roundDoubleUpAvailable = false;
-let takeHalfUsedThisRound = false;
+let takeHalfUsedThisStep = false;
 let jackpots = null;
 let takeScoreAnimating = false;
-window.takeScoreAction = null;
-window.takeScoreRecovery = null;
+window.awardCollectionAction = null;
+window.doubleUpRecovery = null;
 let handsPlayed = 0;
 let currentHandRank = null;
 let jackpotRank = 14;
@@ -698,15 +699,15 @@ function resetGameRuntimeState({ clearSelection = false } = {}) {
     resetDoubleUpPanelState();
     duDealerCard = null;
     roundDoubleUpAvailable = false;
-    takeHalfUsedThisRound = false;
+    takeHalfUsedThisStep = false;
     takeScoreAnimating = false;
-    if (window.takeScoreAction) {
-        window.takeScoreAction.controller.abort();
-        window.takeScoreAction = null;
+    if (window.awardCollectionAction) {
+        window.awardCollectionAction.controller.abort();
+        window.awardCollectionAction = null;
         if (window.CabinetState) CabinetState.setPresentationLocked(false);
     }
-    window.takeScoreRecovery?.controller.abort();
-    window.takeScoreRecovery = null;
+    window.doubleUpRecovery?.controller.abort();
+    window.doubleUpRecovery = null;
     currentHandRank = null;
     holdIndexes.clear();
     cards = [];
@@ -868,12 +869,12 @@ function cabinetCommandFailureMessage(error, fallback) {
 async function submitCabinetCommand(commandType, payload, retryOnStale = false, includeResult = false, signal) {
     if (_cabinetCommandBusy) throw new Error('COMMAND IN PROGRESS');
     const pending = readPendingCabinetCommand();
-    if (window.takeScoreRecovery && !pending) throw new Error('SYNCING CABINET');
+    if (window.doubleUpRecovery && !pending) throw new Error('SYNCING CABINET');
     if (pending && (pending.machine_id !== machineId || pending.command_type !== commandType)) {
         throw new Error('RECOVER PENDING COMMAND BEFORE CONTINUING');
     }
     const replayingHold = pending?.command_type === 'hold';
-    const reconcileReplay = pending?.command_type === 'take_score' || replayingHold;
+    const reconcileReplay = replayingHold || ['take_score', 'take_half', 'double_up_guess'].includes(pending?.command_type);
     // Reconnect and startup can replay a HOLD outside the input recovery path.
     // Its receipt confirms the write, while the hand still needs a current snapshot.
     if (replayingHold) holdNeedsSnapshot = true;
@@ -933,11 +934,11 @@ async function playCabinetAction(commandType, payload, includeSnapshot = false, 
     const receipt = await submitCabinetCommand(commandType, payload, false, true, signal);
     const result = receipt.actionResult ?? receipt.action_result;
     if (!result) throw new Error('COMMAND RESULT MISSING — SYNCING CABINET');
-    return includeSnapshot ? { result, snapshot: receipt.snapshot } : result;
+    return includeSnapshot ? { result, snapshot: receipt.snapshot, status: receipt.status } : result;
 }
 
 async function recoverPendingCabinetCommand(signal) {
-    const recovery = window.takeScoreAction ?? window.takeScoreRecovery ?? holdInputRecovery;
+    const recovery = window.awardCollectionAction ?? window.doubleUpRecovery ?? holdInputRecovery;
     if (!signal && recovery) return recovery.request;
     const pending = readPendingCabinetCommand();
     if (pending) {
@@ -1113,6 +1114,7 @@ function buildRoundSnapshotFromCabinetSnapshot(snapshot) {
         snapshotRound.doubleUpSession = {
             dealerCard: parseCabinetCard(readCabinetField(doubleUp, 'dealerCard', 'dealer_card')),
             currentAmount: parseCabinetNumber(readCabinetField(doubleUp, 'currentAmount', 'current_amount'), pendingWinAmount),
+            currentRoundIndex: parseCabinetNumber(readCabinetField(doubleUp, 'currentRoundIndex', 'current_round_index')),
             switchesRemaining: parseCabinetNumber(readCabinetField(doubleUp, 'switchesRemaining', 'switches_remaining')),
             isNoLoseActive: Boolean(readCabinetField(doubleUp, 'isNoLoseActive', 'is_no_lose_active')),
             isLucky5Active: Boolean(readCabinetField(doubleUp, 'isLucky5Active', 'is_lucky5_active')),
@@ -1285,7 +1287,7 @@ function refreshIdleMachineState(messageText = null, type = 'win') {
     duCardTrail = [];
     duLastRenderedTrailLength = 0;
     roundDoubleUpAvailable = false;
-    takeHalfUsedThisRound = false;
+    takeHalfUsedThisStep = false;
     currentHandRank = null;
     winAmount = 0;
     roundId = null;
@@ -1559,6 +1561,7 @@ function updateDoubleUpInfoPanel() {
 }
 
 function syncDoubleUpPanelState(source, { preserveMultiplier = false } = {}) {
+    duRoundIndex = Number(source?.currentRoundIndex || 0);
     duSwitchesRemaining = Number(source?.switchesRemaining || 0);
     duIsNoLoseActive = Boolean(source?.isLucky5Active || source?.isNoLoseActive);
     duHighlightHandRank = normalizeHandRank(source?.boardHandRank);
@@ -1577,6 +1580,7 @@ function syncDoubleUpPanelState(source, { preserveMultiplier = false } = {}) {
 }
 
 function resetDoubleUpPanelState() {
+    duRoundIndex = 0;
     duSwitchesRemaining = 0;
     duIsNoLoseActive = false;
     duLuckyMultiplier = 1;
@@ -1611,7 +1615,7 @@ function showWinActionMessage() {
         return;
     }
 
-    if (takeHalfUsedThisRound) {
+    if (takeHalfUsedThisStep) {
         showMessage(`WIN: ${formatNum(winAmount)} - TAKE SCORE`, 'win');
         return;
     }
@@ -2008,7 +2012,7 @@ function idleStakePrompt() {
 
 function cabinetInputsLocked() {
     return cabinetModalOpen || cabinetDeparturePending || holdInputRecovery
-        || takeScoreAnimating || window.takeScoreRecovery || isSpectatorMode || _cabinetCommandBusy
+        || takeScoreAnimating || window.doubleUpRecovery || isSpectatorMode || _cabinetCommandBusy
         || betRampRunning || _stageAnimations > 0 || _actionLock || jackpotDrainActive;
 }
 
@@ -2100,7 +2104,8 @@ function setButtonStates() {
     bigBtn.disabled = !(isDoubleUp || canStartDoubleUpFromWin());
     smallBtn.disabled = !(isDoubleUp || canStartDoubleUpFromWin());
     takeScoreBtn.disabled = !(gameState === 'win' || isDoubleUp);
-    takeHalfBtn.disabled = !GAME_RULES.doubleUpTakeHalfEnabled || !(gameState === 'win' || isDoubleUp) || takeHalfUsedThisRound;
+    takeHalfBtn.disabled = !GAME_RULES.doubleUpTakeHalfEnabled || !(gameState === 'win' || isDoubleUp)
+        || winAmount <= 1 || takeHalfUsedThisStep;
 
     holdBtns.forEach((btn, i) => {
         if (i === 0 && canAdjustJackpotRank()) {
@@ -2315,7 +2320,7 @@ function restoreRoundFromSnapshot(snapshot) {
     holdIndexes = new Set(Array.isArray(snapshot.heldIndexes) ? snapshot.heldIndexes : []);
     currentHandRank = snapshot.handRank && snapshot.handRank !== 'Nothing' ? snapshot.handRank : null;
     roundDoubleUpAvailable = Boolean(snapshot.doubleUpAvailable);
-    takeHalfUsedThisRound = Boolean(snapshot.takeHalfUsed);
+    takeHalfUsedThisStep = Boolean(snapshot.takeHalfUsed);
     jackpotRankArmed = false;
     window.jackpotRankArmed = false;
     takeScoreAnimating = false;
@@ -2843,7 +2848,7 @@ function stopShuffle() {
 }
 
 async function startDoubleUpFlow() {
-    if (_actionLock || jackpotDrainActive || takeScoreAnimating || window.takeScoreRecovery) return;
+    if (_actionLock || jackpotDrainActive || takeScoreAnimating || window.doubleUpRecovery) return;
     if (gameState !== 'win') return;
     if (!roundDoubleUpAvailable || winAmount <= 0) {
         showWinActionMessage();
@@ -2893,7 +2898,7 @@ async function startDoubleUpFlow() {
 }
 
 async function doDoubleUp(guess) {
-    if (_actionLock || jackpotDrainActive) return;
+    if (cabinetInputsLocked()) return;
     if (gameState !== 'doubleup') return;
     // Accept both cabinet labels (BIG/SMALL) and the HI/LOW terminology used
     // by the original AI9 gamble screen. Keep the API contract canonical.
@@ -2919,7 +2924,8 @@ async function doDoubleUp(guess) {
     duCallToken = myToken;
 
     try {
-        const result = await playCabinetAction('double_up_guess', { round_id: roundId, guess });
+        const { result, snapshot, status } = await playCabinetAction('double_up_guess', { round_id: roundId, guess }, true);
+        if (status === 'duplicate') throw new Error('SYNCING CABINET...');
         const challengerLabel = String(guess || '').trim().toUpperCase();
 
         // Reveal phase: show the challenger card and outcome.
@@ -2936,6 +2942,7 @@ async function doDoubleUp(guess) {
 
             if (result.status === 'Win') {
                 winAmount = result.currentAmount;
+                takeHalfUsedThisStep = !isCabinetButtonEnabled(snapshot, 'take_half');
                 updateCredits();
                 updateWinIndicator(winAmount);
                 updateWinAmountDisplay(winAmount, getFourOfAKindSlotTag(currentHandRank));
@@ -3098,14 +3105,23 @@ async function doDoubleUp(guess) {
             setButtonStates();
         });
     } catch (e) {
-        showMessage(e.message, 'lose');
         if (duCallToken === myToken) {
             duCallToken = null;
             gameState = 'doubleup';
             _actionLock = false;
             if (window.CabinetState) CabinetState.setPresentationLocked(false);
-            try { await fetchAndRestoreFromSnapshot(); } catch (_) { setButtonStates(); }
+            if (e.definitive && e.data?.snapshot) {
+                receiveCabinetSnapshot(e.data.snapshot);
+                showMessage(e.message, 'lose');
+            } else {
+                window.doubleUpRecovery = { controller: new AbortController(), request: null };
+            }
             _flushDeferredServerSnapshot();
+            setButtonStates();
+            if (window.doubleUpRecovery) {
+                showMessage('SYNCING CABINET...');
+                await syncAfterDoubleUpAction(window.doubleUpRecovery);
+            }
         }
     }
 }
@@ -3202,7 +3218,7 @@ function exitDoubleUp() {
         showIdleTitle();
     } else {
         roundDoubleUpAvailable = false;
-        takeHalfUsedThisRound = false;
+        takeHalfUsedThisStep = false;
         currentHandRank = null;
         gameState = 'idle';
         setButtonStates();
@@ -3383,9 +3399,9 @@ function animateDrainToCredits(amount, startBalance, handRank = null, signal) {
     });
 }
 
-async function syncAfterTakeScore(recovery) {
+async function syncAfterDoubleUpAction(recovery) {
     const { signal } = recovery.controller;
-    if (signal.aborted || window.takeScoreRecovery !== recovery) return;
+    if (signal.aborted || window.doubleUpRecovery !== recovery) return;
     try {
         const attemptSignal = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
         recovery.request = recoverPendingCabinetCommand(attemptSignal);
@@ -3394,23 +3410,23 @@ async function syncAfterTakeScore(recovery) {
         const snapshot = await fetchCabinetSnapshot(attemptSignal);
         if (signal.aborted) return;
         if (receiveCabinetSnapshot(snapshot)) {
-            window.takeScoreRecovery = null;
+            window.doubleUpRecovery = null;
             setButtonStates();
             return;
         }
     } catch (error) {
         if (signal.aborted) return;
-        console.warn('TAKE SCORE sync failed:', error.message);
+        console.warn('Double-up sync failed:', error.message);
     }
     showMessage('SYNCING CABINET...');
-    setTimeout(() => syncAfterTakeScore(recovery), 2000);
+    setTimeout(() => syncAfterDoubleUpAction(recovery), 2000);
 }
 
 async function mainTakeScore() {
-    if (!(gameState === 'win' || gameState === 'doubleup') || takeScoreAnimating || window.takeScoreRecovery) return;
+    if (!(gameState === 'win' || gameState === 'doubleup') || takeScoreAnimating || window.doubleUpRecovery) return;
     const action = { controller: new AbortController(), request: null };
     const { signal } = action.controller;
-    window.takeScoreAction = action;
+    window.awardCollectionAction = action;
     takeScoreAnimating = true;
     if (window.CabinetState) CabinetState.setPresentationLocked(true);
     playPress();
@@ -3428,7 +3444,7 @@ async function mainTakeScore() {
         hideDuInfo();
         duSessionStarted = false;
         roundDoubleUpAvailable = false;
-        takeHalfUsedThisRound = false;
+        takeHalfUsedThisStep = false;
         resetDoubleUpPanelState();
         clearLucky5Effects();
         winAmount = 0;
@@ -3464,98 +3480,77 @@ async function mainTakeScore() {
             showMessage(e.message, 'lose');
             receiveCabinetSnapshot(e.data.snapshot);
         } else {
-            window.takeScoreRecovery = { controller: new AbortController(), request: null };
+            window.doubleUpRecovery = { controller: new AbortController(), request: null };
         }
     } finally {
         if (!signal.aborted) {
-            window.takeScoreAction = null;
+            window.awardCollectionAction = null;
             takeScoreAnimating = false;
             if (window.CabinetState) CabinetState.setPresentationLocked(false);
             _flushDeferredServerSnapshot();
             setButtonStates();
         }
     }
-    if (!signal.aborted && window.takeScoreRecovery) {
+    if (!signal.aborted && window.doubleUpRecovery) {
         showMessage('SYNCING CABINET...');
-        await syncAfterTakeScore(window.takeScoreRecovery);
+        await syncAfterDoubleUpAction(window.doubleUpRecovery);
     }
 }
 
 async function mainTakeHalf() {
-    if (!(gameState === 'win' || gameState === 'doubleup') || takeScoreAnimating) return;
+    if (cabinetInputsLocked() || !GAME_RULES.doubleUpTakeHalfEnabled || takeHalfUsedThisStep || winAmount <= 1
+        || !(gameState === 'win' || gameState === 'doubleup')) return;
+    const action = { controller: new AbortController(), request: null };
+    const { signal } = action.controller;
+    window.awardCollectionAction = action;
     takeScoreAnimating = true;
     if (window.CabinetState) CabinetState.setPresentationLocked(true);
+    setButtonStates();
     playPress();
 
-    const wasInDoubleUp = gameState === 'doubleup';
-
     try {
-        const result = await playCabinetAction('take_half', { round_id: roundId });
-
-        syncMachineCreditsFromResponse(result);
+        action.request = playCabinetAction('take_half', { round_id: roundId, expected_round_index: duRoundIndex }, true, signal);
+        const { result, snapshot, status } = await action.request;
+        if (signal.aborted) return;
+        if (status === 'duplicate') throw new Error('SYNCING CABINET...');
+        if (!applyCabinetSnapshot(snapshot)) return;
         winAmount = result.currentAmount;
-        takeHalfUsedThisRound = true;
+        takeHalfUsedThisStep = true;
         updateWinIndicator(winAmount);
+        updateWinAmountDisplay(winAmount, getFourOfAKindSlotTag(currentHandRank));
+        updatePaytable(currentHandRank);
+        showMessage(machineSessionClosed
+            ? `${formatNum(winAmount)} REMAINS - MACHINE CLOSED - DOUBLE UP OR CASH OUT`
+            : `${formatNum(winAmount)} REMAINS - DOUBLE UP!`, 'win');
 
-        // If take-half pushed credits to/above the close threshold, the backend
-        // returns status "MachineClosed". The half is already credited, the
-        // remainder stays in the DU session, and the player must continue DU
-        // or cash out — no new deals are allowed.
-        if (result.status === 'MachineClosed') {
-            machineSessionClosed = true;
-            showMessage(getMachineCloseMessage('take-score'), 'win');
-        }
-
-        if (winAmount <= 0) {
-            stopShuffle();
-            hideDuInfo();
-            duSessionStarted = false;
-            resetDoubleUpPanelState();
-            clearLucky5Effects();
-            currentHandRank = null;
-            gameState = 'idle';
-            setButtonStates();
-            updatePaytable();
-            updateBonusBar(null);
-            updateWinAmountDisplay(0);
-            showMessage(machineSessionClosed ? getMachineCloseMessage('take-score') : idleStakePrompt());
-            showIdleTitle();
-            updateIdleOverlayVisibility();
-        } else {
-            const msg = machineSessionClosed
-                ? `${formatNum(winAmount)} REMAINS - MACHINE CLOSED - DOUBLE UP OR CASH OUT`
-                : `${formatNum(winAmount)} REMAINS - DOUBLE UP!`;
-            showMessage(msg, 'win');
-            updatePaytable(currentHandRank);
-
-            if (wasInDoubleUp && duSessionStarted) {
-                gameState = 'doubleup';
-                setButtonStates();
-            } else {
-                gameState = 'win';
-                setButtonStates();
-                if (!machineSessionClosed) {
-                    CabinetClock.delayMs(T.takeHalfContinueMs, () => {
-                        if (gameState === 'win') {
-                            if (roundDoubleUpAvailable) {
-                                startDoubleUpFlow();
-                            } else {
-                                showWinActionMessage();
-                                setButtonStates();
-                            }
-                        }
-                    });
-                }
-            }
+        if (gameState === 'win' && !machineSessionClosed) {
+            const splitRound = roundId;
+            CabinetClock.delayMs(T.takeHalfContinueMs, () => {
+                if (gameState !== 'win' || roundId !== splitRound) return;
+                if (roundDoubleUpAvailable) startDoubleUpFlow();
+                else showWinActionMessage();
+            });
         }
     } catch (e) {
-        showMessage(e.message, 'lose');
+        if (signal.aborted) return;
+        if (e.definitive && e.data?.snapshot) {
+            showMessage(e.message, 'lose');
+            receiveCabinetSnapshot(e.data.snapshot);
+        } else {
+            window.doubleUpRecovery = { controller: new AbortController(), request: null };
+        }
     } finally {
-        // Always release the take-score gate — leaving it stuck true disables
-        // TAKE SCORE/TAKE HALF for the rest of the page session.
-        takeScoreAnimating = false;
-        if (window.CabinetState) CabinetState.setPresentationLocked(false);
-        _flushDeferredServerSnapshot();
+        if (!signal.aborted) {
+            window.awardCollectionAction = null;
+            takeScoreAnimating = false;
+            if (window.CabinetState) CabinetState.setPresentationLocked(false);
+            _flushDeferredServerSnapshot();
+            setButtonStates();
+        }
+    }
+    if (!signal.aborted && window.doubleUpRecovery) {
+        showMessage('SYNCING CABINET...');
+        await syncAfterDoubleUpAction(window.doubleUpRecovery);
     }
 }
 
@@ -3802,7 +3797,7 @@ async function joinMachineAsSpectator(id) {
 }
 
 async function leaveMachine(id) {
-    const collection = window.takeScoreAction ?? window.takeScoreRecovery;
+    const collection = window.awardCollectionAction ?? window.doubleUpRecovery;
     if (collection) {
         // Finish the outgoing request's local bookkeeping under its original machine key.
         // An aborted request leaves its unconfirmed command stored for the next visit.

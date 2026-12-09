@@ -435,6 +435,9 @@ namespace Lucky5.Infrastructure.Data.Migrations
                     b.Property<int>("KentStreak")
                         .HasColumnType("integer");
 
+                    b.Property<int?>("LastTakeHalfStep")
+                        .HasColumnType("integer");
+
                     b.Property<int>("MachineId")
                         .HasColumnType("integer");
 
