@@ -78,9 +78,8 @@ internal sealed class ServiceRtpPolicy(RtpStrategy strategy, ulong seed)
     private static RtpMove ChooseVisibleMove(VisibleBoard board, bool switchedAtStep)
     {
         var possible = StandardDeck.Where(card => !board.Seen.Contains(card)).ToArray();
-        bool AutoWin(CleanRoomCard card) => board.Dealer.Rank == 14 || card.Rank == 14 || card is { Rank: 5, Suit: 'S' };
-        var big = possible.Count(card => AutoWin(card) || card.Rank > board.Dealer.Rank);
-        var small = possible.Count(card => AutoWin(card) || card.Rank < board.Dealer.Rank);
+        var big = possible.Count(card => HypotheticalWin(board.Dealer, card, BigSmallGuess.Big));
+        var small = possible.Count(card => HypotheticalWin(board.Dealer, card, BigSmallGuess.Small));
         var best = 1d * Math.Max(big, small) / possible.Length;
         if (!board.Protected && best < 0.57 && board.SwitchesRemaining > 0 && !switchedAtStep)
             return new(Switch: true);
@@ -88,6 +87,10 @@ internal sealed class ServiceRtpPolicy(RtpStrategy strategy, ulong seed)
         return new(big >= small ? "Big" : "Small",
             Split: board.SplitAvailable && (best < 0.72 || board.Amount >= 8m * board.Stake));
     }
+
+    internal static bool HypotheticalWin(CleanRoomCard dealer, CleanRoomCard challenger, BigSmallGuess guess)
+        => dealer.Rank == 14 || challenger.Rank == 14 || challenger is { Rank: 5, Suit: 'S' }
+            || (guess == BigSmallGuess.Big ? challenger.Rank > dealer.Rank : challenger.Rank < dealer.Rank);
 
     private SplitMix64Rng Stream(string purpose, int hand) => new(DeterministicSeed.Derive(seed, purpose, hand));
 }

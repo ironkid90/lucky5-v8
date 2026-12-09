@@ -48,5 +48,12 @@ internal static class ServiceRtpFixtures
             && boardClose.Totals.CashOut == 75_000 && boardClose.Pending == 0,
             "Expected one true double-up close with 25,000 split, 50,000 terminal award and a separate 75,000 transfer");
         Console.WriteLine("forced board close: 25,000 split, 50,000 terminal award, 75,000 transferred, 0 pending");
+
+        var historical = await ServiceRtpHistory.RunAsync(3, RtpStrategy.AggressiveSplit, 1, 1, 0, 0,
+            new(Funding: 10_100, RoundSeeds: [1]), closeThresholdOverride: 40_000_000m);
+        ServiceRtpHistory.Require(historical.CloseThreshold == 40_000_000m && historical.MinBet == boardClose.MinBet
+            && historical.Debits == boardClose.Debits && historical.Totals.Closes == 0 && historical.Totals.CashOut == 0,
+            "Historical threshold must preserve wagering and avoid the same fixture's low-threshold close");
+        Console.WriteLine("historical threshold: same wager and seed, 40M close limit, no close or cash-out transfer");
     }
 }

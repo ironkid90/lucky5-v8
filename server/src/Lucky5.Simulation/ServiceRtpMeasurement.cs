@@ -21,6 +21,7 @@ internal static class ServiceRtpMeasurement
     {
         if (args is ["--fixtures"])
         {
+            ServiceRtpReviewFixtures.Run();
             await ServiceRtpFixtures.RunAsync();
             return;
         }
@@ -45,7 +46,8 @@ internal static class ServiceRtpMeasurement
                         var policySeed = Seed(root, "policy", cabinet, history);
                         try
                         {
-                            var row = await ServiceRtpHistory.RunAsync(cabinet, strategy, history, config.Hands, serviceSeed, policySeed);
+                            var row = await ServiceRtpHistory.RunAsync(cabinet, strategy, history, config.Hands, serviceSeed, policySeed,
+                                closeThresholdOverride: config.CloseThresholdOverride);
                             rows.Add(row);
                             WriteHistory(historyCsv, row);
                         }
@@ -58,10 +60,14 @@ internal static class ServiceRtpMeasurement
                 }
             }
         }
-        WriteIntervals(Path.Combine(config.Output, files[1]), config.Phase, rows);
+        using (var intervalCsv = OpenNew(Path.Combine(config.Output, files[1])))
+            WriteIntervals(intervalCsv, config, rows);
         var manifest = new
         {
             protocol = Protocol, build = typeof(ServiceRtpMeasurement).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion,
+            samplingPlan = config.SamplingPlan, policyVersion = 1, analysisVersion = 2,
+            cabinetProfile = config.CabinetProfile,
+            closeThresholds = rows.GroupBy(row => row.Cabinet).ToDictionary(group => group.Key, group => group.First().CloseThreshold),
             phase = config.Phase, cabinetIds = Cabinets, historiesPerCase = config.Histories,
             handsPerHistory = config.Hands, strategies = config.Strategies.Select(Name).ToArray(),
             seedRoot = root.ToString(CultureInfo.InvariantCulture), seedRule = "Derive(root, purpose + ':' + cabinet, history); purpose is service or policy",
@@ -94,55 +100,66 @@ internal static class ServiceRtpMeasurement
             t.Losses, t.ChosenOverrides, r.Rtp);
     }
 
-    private static void WriteIntervals(string path, string phase, IReadOnlyList<RtpHistoryRow> rows)
+    internal static void WriteIntervals(TextWriter csv, Options options, IReadOnlyList<RtpHistoryRow> rows)
     {
-        using var csv = OpenNew(path);
-        csv.WriteLine("Kind,Cabinet,Strategy,Control,Histories,Estimate,HalfWidth,Lower,Upper,PooledRtp,CloseHistories,JackpotHistories,Precision,RareEventEvidence");
-        var pilot = phase == "pilot";
-        // Rounded up Student-t quantiles at df=4 (pilot) or df=49 (minimum holdout).
-        // For paired contrasts use 1 - 0.05/(2 * 3), one family per contrast.
+        csv.WriteLine("Kind,Cabinet,Strategy,Control,Histories,Estimate,HalfWidth,Lower,Upper,PooledRtp,CloseHistories,JackpotHistories,Precision,RareEventEvidence,ExpectedHistories,DegreesOfFreedom,CriticalValue,SamplingPlan");
         var byCabinetAndPolicy = rows.GroupBy(row => (row.Cabinet, row.Strategy))
             .ToDictionary(group => group.Key, group => group.OrderBy(row => row.History).ToArray());
-        foreach (var (key, histories) in byCabinetAndPolicy)
+        foreach (var histories in byCabinetAndPolicy.Values)
         {
-            var (mean, half) = Interval(histories.Select(row => row.Rtp).ToArray(), pilot ? 2.777 : 2.010);
+            ServiceRtpHistory.Require(histories.Select(row => row.History).Distinct().Count() == histories.Length
+                && histories.Select(row => row.ServiceSeed).Distinct().Count() == histories.Length
+                && histories.Select(row => row.PolicySeed).Distinct().Count() == histories.Length,
+                "A cabinet-policy case contains duplicate histories or seeds");
+        }
+
+        foreach (var cabinet in Cabinets)
+        foreach (var strategy in options.Strategies)
+        {
+            var histories = Histories(cabinet, strategy);
+            var interval = ServiceRtpInterval.From(histories.Select(row => row.Rtp).ToArray(), familySize: 1);
             var closes = histories.Count(row => row.Totals.Closes > 0);
             var jackpots = histories.Count(row => row.Totals.JackpotHits > 0);
-            WriteCsv(csv, "rtp", key.Cabinet, Name(key.Strategy), "", histories.Length, mean, half, mean - half, mean + half,
-                histories.Sum(row => row.Paid) / histories.Sum(row => row.Debits), closes, jackpots,
-                DescribePrecision(pilot, half), DescribeRareEvents(closes, jackpots));
+            decimal? pooled = histories.Length == 0 ? null : histories.Sum(row => row.Paid) / histories.Sum(row => row.Debits);
+            WriteCsv(csv, "rtp", cabinet, Name(strategy), "", histories.Length, interval.Estimate, interval.HalfWidth, interval.Lower, interval.Upper,
+                pooled, closes, jackpots, DescribePrecision(options, histories.Length, interval), DescribeRareEvents(closes, jackpots),
+                options.Histories, interval.DegreesOfFreedom, interval.CriticalValue, options.SamplingPlan);
         }
+
         foreach (var (treatment, control) in Contrasts)
-        foreach (var cabinet in Cabinets)
         {
-            if (!byCabinetAndPolicy.TryGetValue((cabinet, treatment), out var left) ||
-                !byCabinetAndPolicy.TryGetValue((cabinet, control), out var right)) continue;
-            var pairs = left.Zip(right).ToArray();
-            ServiceRtpHistory.Require(left.Length == right.Length && pairs.All(pair => pair.First.History == pair.Second.History
-                && pair.First.ServiceSeed == pair.Second.ServiceSeed && pair.First.PolicySeed == pair.Second.PolicySeed), "Histories are not paired");
-            var (mean, half) = Interval(pairs.Select(pair => pair.First.Rtp - pair.Second.Rtp).ToArray(), pilot ? 3.961 : 2.479);
-            var closes = Math.Min(left.Count(row => row.Totals.Closes > 0), right.Count(row => row.Totals.Closes > 0));
-            var jackpots = Math.Min(left.Count(row => row.Totals.JackpotHits > 0), right.Count(row => row.Totals.JackpotHits > 0));
-            WriteCsv(csv, "paired", cabinet, Name(treatment), Name(control), pairs.Length, mean, half, mean - half, mean + half,
-                "", closes, jackpots, DescribePrecision(pilot, half, Math.Abs(mean) <= half), DescribeRareEvents(closes, jackpots));
+            if (!options.Strategies.Contains(treatment) || !options.Strategies.Contains(control)) continue;
+            foreach (var cabinet in Cabinets)
+            {
+                var pairs = Histories(cabinet, treatment).Join(Histories(cabinet, control), PairKey, PairKey,
+                    (left, right) => (Left: left, Right: right)).ToArray();
+                var interval = ServiceRtpInterval.From(pairs.Select(pair => pair.Left.Rtp - pair.Right.Rtp).ToArray(), Cabinets.Length);
+                var closes = Math.Min(pairs.Count(pair => pair.Left.Totals.Closes > 0), pairs.Count(pair => pair.Right.Totals.Closes > 0));
+                var jackpots = Math.Min(pairs.Count(pair => pair.Left.Totals.JackpotHits > 0), pairs.Count(pair => pair.Right.Totals.JackpotHits > 0));
+                WriteCsv(csv, "paired", cabinet, Name(treatment), Name(control), pairs.Length, interval.Estimate, interval.HalfWidth,
+                    interval.Lower, interval.Upper, "", closes, jackpots, DescribePrecision(options, pairs.Length, interval, paired: true),
+                    DescribeRareEvents(closes, jackpots), options.Histories, interval.DegreesOfFreedom, interval.CriticalValue, options.SamplingPlan);
+            }
         }
+
+        RtpHistoryRow[] Histories(int cabinet, RtpStrategy strategy) => byCabinetAndPolicy.GetValueOrDefault((cabinet, strategy)) ?? [];
+
+        static (int, ulong, ulong) PairKey(RtpHistoryRow row) => (row.History, row.ServiceSeed, row.PolicySeed);
     }
 
-    private static (double Mean, double HalfWidth) Interval(double[] values, double multiplier)
+    private static string DescribePrecision(Options options, int count, ServiceRtpInterval interval, bool paired = false)
     {
-        var mean = values.Average();
-        var squares = values.Sum(value => Math.Pow(value - mean, 2));
-        return (mean, multiplier * Math.Sqrt(squares / (values.Length - 1) / values.Length));
+        if (count != options.Histories || interval.HalfWidth is not double half) return "inconclusive-incomplete";
+        if (options.Phase == "pilot") return "pilot-only";
+        if (half == 0) return "inconclusive-no-variation";
+        if (half > MaxHalfWidth) return "inconclusive-imprecise";
+        return paired && interval.Lower <= 0 && interval.Upper >= 0 ? "inconclusive-direction" : "estimated";
     }
-
-    private static string DescribePrecision(bool pilot, double half, bool includesZero = false)
-        => pilot ? "pilot-only" : half == 0 ? "inconclusive-no-variation"
-            : half > MaxHalfWidth ? "inconclusive-imprecise" : includesZero ? "inconclusive-direction" : "estimated";
 
     private static string DescribeRareEvents(int closes, int jackpots)
         => closes < MinEventHistories || jackpots < MinEventHistories ? "inconclusive-rare-events" : "events-observed";
 
-    private static void WriteCsv(StreamWriter csv, params object[] fields)
+    private static void WriteCsv(TextWriter csv, params object?[] fields)
         => csv.WriteLine(string.Join(',', fields.Select(field => Convert.ToString(field, CultureInfo.InvariantCulture))));
 
     private static StreamWriter OpenNew(string path) => new(new FileStream(path, FileMode.CreateNew));
@@ -154,31 +171,43 @@ internal static class ServiceRtpMeasurement
         _ => strategy.ToString().ToLowerInvariant()
     };
 
-    private sealed record Options(string Phase, int Histories, int Hands, RtpStrategy[] Strategies, string Output)
+    internal sealed record Options(string Phase, int Histories, int Hands, RtpStrategy[] Strategies, string Output, string CabinetProfile)
     {
+        private const int PilotHistories = 5;
+        private const int PilotHands = 250;
+        private const int HoldoutHistories = 50;
+        private const int HoldoutHands = 500;
+
+        public decimal? CloseThresholdOverride => CabinetProfile == "historical-40m" ? 40_000_000m : null;
+        public string SamplingPlan => CabinetProfile == "tiered" && Strategies.Length == Enum.GetValues<RtpStrategy>().Length
+            && (Phase == "pilot" ? Histories == PilotHistories && Hands == PilotHands : Histories == HoldoutHistories && Hands == HoldoutHands)
+            ? "frozen-v1-reproduction" : "exploratory";
+
         public static Options Parse(string[] args)
         {
-            const string usage = "Use --measure-service-rtp --phase pilot|holdout --out DIRECTORY [--histories COUNT] [--hands COUNT] [--strategies NAME,...], or --fixtures.";
+            const string usage = "Use --measure-service-rtp --phase pilot|holdout --out DIRECTORY [--histories COUNT] [--hands COUNT] [--strategies NAME,...] [--cabinet-profile tiered|historical-40m], or --fixtures.";
             var tags = new Dictionary<string, string>(StringComparer.Ordinal);
             for (var i = 0; i < args.Length; i += 2)
             {
-                if (i + 1 == args.Length || args[i] is not ("--phase" or "--out" or "--histories" or "--hands" or "--strategies")
+                if (i + 1 == args.Length || args[i] is not ("--phase" or "--out" or "--histories" or "--hands" or "--strategies" or "--cabinet-profile")
                     || args[i + 1].StartsWith("--", StringComparison.Ordinal) || !tags.TryAdd(args[i], args[i + 1]))
                     throw new ArgumentException(usage);
             }
             var phase = tags.GetValueOrDefault("--phase");
             var output = tags.GetValueOrDefault("--out");
             if (phase is not ("pilot" or "holdout") || string.IsNullOrWhiteSpace(output)) throw new ArgumentException(usage);
-            var histories = Count("--histories", phase == "pilot" ? 5 : 50);
-            var hands = Count("--hands", 500);
-            if ((phase == "pilot" && histories != 5) || (phase == "holdout" && histories < 50))
+            var profile = tags.GetValueOrDefault("--cabinet-profile", "tiered");
+            if (profile is not ("tiered" or "historical-40m")) throw new ArgumentException(usage);
+            var histories = Count("--histories", phase == "pilot" ? PilotHistories : HoldoutHistories);
+            var hands = Count("--hands", phase == "pilot" ? PilotHands : HoldoutHands);
+            if ((phase == "pilot" && histories != PilotHistories) || (phase == "holdout" && histories < HoldoutHistories))
                 throw new ArgumentException("The pilot uses exactly five histories per case and the holdout requires at least 50.");
             var allowed = Enum.GetValues<RtpStrategy>().ToDictionary(Name, StringComparer.Ordinal);
             var strategies = tags.TryGetValue("--strategies", out var list)
                 ? list.Split(',').Select(name => allowed.TryGetValue(name, out var id) ? id : throw new ArgumentException($"Unknown strategy '{name}'.")).ToArray()
                 : allowed.Values.ToArray();
             if (strategies.Distinct().Count() != strategies.Length) throw new ArgumentException("Select each strategy at most once.");
-            return new(phase, histories, hands, strategies, output);
+            return new(phase, histories, hands, strategies, output, profile);
 
             int Count(string key, int fallback) => !tags.TryGetValue(key, out var raw) ? fallback
                 : int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out var value) && value is >= 1 and <= 10_000

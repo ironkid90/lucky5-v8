@@ -32,14 +32,22 @@ internal static class ServiceRtpHistory
     private static readonly CancellationToken Ct = CancellationToken.None;
 
     public static async Task<RtpHistoryRow> RunAsync(int cabinet, RtpStrategy strategy, int history, int hands,
-        ulong serviceSeed, ulong policySeed, Fixture? fixture = null)
+        ulong serviceSeed, ulong policySeed, Fixture? fixture = null, decimal? closeThresholdOverride = null)
     {
         var state = new InMemoryDataStore();
         var machine = state.Machines[cabinet];
-        if (fixture?.CloseThreshold is decimal limit)
+        if ((fixture?.CloseThreshold ?? closeThresholdOverride) is decimal limit)
         {
-            machine = new Machine { Id = cabinet, GameId = machine.GameId, MinBet = machine.MinBet,
-                MaxBet = machine.MaxBet, CloseThresholdOverride = limit };
+            machine = new Machine
+            {
+                Id = machine.Id, GameId = machine.GameId, Name = machine.Name,
+                MachineSerial = machine.MachineSerial, MachineSerie = machine.MachineSerie,
+                VariantState = machine.VariantState, IsOpen = machine.IsOpen,
+                MinBet = machine.MinBet, MaxBet = machine.MaxBet, BetIncrement = machine.BetIncrement,
+                FirstRechargeCredit = machine.FirstRechargeCredit, SecondRechargeCredit = machine.SecondRechargeCredit,
+                FirstRechargeBonus = machine.FirstRechargeBonus, SecondRechargeBonus = machine.SecondRechargeBonus,
+                CloseThresholdOverride = limit
+            };
             state.Machines[cabinet] = machine;
         }
         var user = new User { Username = "rtp-fixture", IsOtpVerified = true };
