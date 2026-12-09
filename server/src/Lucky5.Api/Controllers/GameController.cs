@@ -187,11 +187,12 @@ public class GameController(IGameService gameService, IMachineStateNotifier mach
     }
 
     [HttpPost("double-up/half")]
-    public async Task<ActionResult<ApiResponse<DoubleUpResultDto>>> TakeHalfDoubleUp([FromBody] CashoutDoubleUpRequest request, CancellationToken cancellationToken)
+    [HttpPost("double-up/take-half")]
+    public async Task<ActionResult<ApiResponse<DoubleUpResultDto>>> TakeHalfDoubleUp([FromBody] TakeHalfRequest request, CancellationToken cancellationToken)
     {
         try
         {
-            var result = await gameService.TakeHalfAsync(UserId, request.RoundId, cancellationToken);
+            var result = await gameService.TakeHalfAsync(UserId, request.RoundId, cancellationToken, request.ExpectedRoundIndex);
             _ = machineStateNotifier.MachineStateChangedForRoundAsync(request.RoundId, UserId);
             return Ok(ApiResponse<DoubleUpResultDto>.Ok(result, traceId: HttpContext.TraceIdentifier));
         }
@@ -256,21 +257,6 @@ public class GameController(IGameService gameService, IMachineStateNotifier mach
         try
         {
             var result = await gameService.CashoutDoubleUpAsync(UserId, request.RoundId, cancellationToken);
-            _ = machineStateNotifier.MachineStateChangedForRoundAsync(request.RoundId, UserId);
-            return Ok(ApiResponse<DoubleUpResultDto>.Ok(result, traceId: HttpContext.TraceIdentifier));
-        }
-        catch (InvalidOperationException ex)
-        {
-            return BadRequest(new ApiResponse<DoubleUpResultDto>(false, ex.Message, null, [], HttpContext.TraceIdentifier));
-        }
-    }
-
-    [HttpPost("double-up/take-half")]
-    public async Task<ActionResult<ApiResponse<DoubleUpResultDto>>> TakeHalfDoubleUpAlias([FromBody] TakeHalfRequest request, CancellationToken cancellationToken)
-    {
-        try
-        {
-            var result = await gameService.TakeHalfAsync(UserId, request.RoundId, cancellationToken);
             _ = machineStateNotifier.MachineStateChangedForRoundAsync(request.RoundId, UserId);
             return Ok(ApiResponse<DoubleUpResultDto>.Ok(result, traceId: HttpContext.TraceIdentifier));
         }

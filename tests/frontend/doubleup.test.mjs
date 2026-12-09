@@ -16,7 +16,7 @@ function runtime() {
     const requests = [];
     const image = { src: 'back' };
     const c = {
-        console, pending, requests, image,
+        console, pending, requests, image, AbortController,
         gameState: 'doubleup', _actionLock: false, jackpotDrainActive: false,
         duSwitchesRemaining: 2, roundId: 'round-fixture', duDealerCard: { code: '7H' },
         duCardTrail: [], duCallToken: null, stopFallbackShuffle: null,
@@ -32,10 +32,13 @@ function runtime() {
             return { status: 'Win', currentAmount: 200, switchesRemaining: 1,
                 dealerCard: { code: '9H' }, challengerCard: { code: '9H' }, cardTrail: [] };
         },
-        playCabinetAction(kind, body) {
-            return c.apiCall('POST', kind === 'double_up_switch' ? '/switch' : '/guess',
+        async playCabinetAction(kind, body, includeSnapshot) {
+            const result = await c.apiCall('POST', kind === 'double_up_switch' ? '/switch' : '/guess',
                 { roundId: body.round_id, guess: body.guess });
+            return includeSnapshot ? { result, snapshot: { canTakeHalf: true } } : result;
         },
+        isCabinetButtonEnabled: snapshot => snapshot.canTakeHalf,
+        cabinetInputsLocked: () => c._actionLock || Boolean(c.doubleUpRecovery),
         syncDoubleUpPanelState(result) { c.duSwitchesRemaining = result.switchesRemaining; },
         syncDoubleUpTrailFromServer: trail => trail,
         formatNum: String,
@@ -99,6 +102,20 @@ test('switch serializes requests and excludes guesses until its response finishe
     assert.equal(c._actionLock, false);
     assert.equal(c.CabinetState.locked, false);
     assert.equal(c.duSwitchesRemaining, 1);
+});
+
+test('a replayed guess refreshes before reopening TAKE HALF', async () => {
+    const c = runtime();
+    c.takeHalfUsedThisStep = true;
+    c.playCabinetAction = async () => ({ status: 'duplicate' });
+    c.syncAfterDoubleUpAction = async recovery => {
+        assert.equal(recovery, c.doubleUpRecovery);
+        assert.equal(c.cabinetInputsLocked(), true);
+    };
+    await c.doDoubleUp('Big');
+    assert.equal(c.takeHalfUsedThisStep, true);
+    assert.equal(c.pending.length, 0);
+    assert.equal(c.rendered, undefined);
 });
 
 test('a rejected switch releases locks and permits another switch', async () => {

@@ -27,6 +27,8 @@ public sealed class GameRound
 
     public bool IsCompleted { get; set; }
     public bool EnteredDoubleUp { get; set; }
+    // Before the board opens this belongs to step 0. A persisted legacy true
+    // remains used on its current step until a new nonterminal win advances it.
     public bool TakeHalfUsed { get; set; }
     public PokerCard? DoubleUpCard { get; set; }
     public DistributionMode DistributionMode { get; set; } = DistributionMode.Neutral;

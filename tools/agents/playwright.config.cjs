@@ -20,7 +20,8 @@ module.exports = defineConfig({
     webServer: fixture ? [
         browserFixture(5070), browserFixture(5075), browserFixture(5076), browserFixture(5077),
         { ...browserFixture(5078), env: { LUCKY5_BROWSER_ADVICE_FIXTURE: '1' } },
-        { ...browserFixture(5079), env: { LUCKY5_BROWSER_ADVICE_FIXTURE: '1' } }
+        { ...browserFixture(5079), env: { LUCKY5_BROWSER_ADVICE_FIXTURE: '1' } },
+        { ...browserFixture(5080), env: { LUCKY5_BROWSER_TAKE_HALF_FIXTURE: '1' } }
     ] : undefined,
     use: {
         baseURL: url,

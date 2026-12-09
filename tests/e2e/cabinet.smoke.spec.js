@@ -1803,3 +1803,119 @@ test.describe('Consumed reservation replay', () => {
         expect(wagerCount.filter(entry => entry.type === 'Bet' && entry.reference === legacy.data.roundId.replaceAll('-', ''))).toHaveLength(1);
     });
 });
+
+test.describe('TAKE HALF on each double-up step', () => {
+    test.skip(process.env.LUCKY5_BROWSER_FIXTURE !== '1', 'Requires the isolated odd-award fixture');
+    test.use({ baseURL: 'http://127.0.0.1:5080' });
+
+    test('shares the opening split, reopens on a win, and recovers a lost second split', async ({ page }) => {
+        const { signIn, openMachine, readSnapshot, commandResponse, awardEntries } = cabinetFixture(page, 1);
+        const half = page.locator('#btn-take-half');
+        const score = page.locator('#btn-take-score');
+        const big = page.locator('#btn-big');
+        const cabinetCredits = page.locator('#credits span');
+        const win = page.locator('#win-indicator');
+        const errors = [];
+        const halfRequests = [];
+        page.on('pageerror', error => errors.push(error.message));
+        page.on('request', request => {
+            if (request.method() !== 'POST' || !request.url().toLowerCase().endsWith('/api/game/cabinet/command')) return;
+            const command = request.postDataJSON();
+            if (command.command_type === 'take_half') halfRequests.push(command);
+        });
+        // Confirm the controls refresh from the HTTP receipt alone.
+        await page.routeWebSocket(/\/CarrePokerGameHub(?:\?|$)/i, browser => {
+            const server = browser.connectToServer();
+            server.onMessage(message => {
+                if (typeof message !== 'string') return browser.send(message);
+                const replies = message.split('\x1e').filter(frame => !/"type"\s*:\s*1[,}]/.test(frame)).join('\x1e');
+                if (replies) browser.send(replies);
+            });
+        });
+        await signIn();
+        await openMachine(1);
+        await expect(win).toHaveText('WIN 101');
+        await expect(half).toBeEnabled();
+        const initial = await readSnapshot();
+        expect(initial.game_state).toBe('win');
+        expect(initial.credits.pending_win_amount).toBe('101');
+        expect(initial.double_up.current_round_index).toBe(0);
+        const round = initial.hand.round_id;
+
+        const started = commandResponse('double_up_start');
+        const firstReceipt = commandResponse('take_half');
+        await half.click();
+        const first = (await (await firstReceipt).json()).data;
+        expect(first.status).toBe('accepted');
+        expect(first.action_result.currentAmount).toBe(51);
+        expect(first.snapshot.credits.machine_credits).toBe('50');
+        expect(halfRequests[0].payload).toEqual({ round_id: round, expected_round_index: 0 });
+        await expect(cabinetCredits).toHaveText('50');
+        await expect(win).toHaveText('WIN 51');
+        await expect(half).toBeDisabled();
+        await expect(score).toBeEnabled();
+        expect(await page.evaluate(() => gameState)).toBe('win');
+        const board = (await (await started).json()).data.snapshot;
+        expect(board.game_state).toBe('double_up');
+        expect(board.double_up.current_round_index).toBe(0);
+        expect(board.credits.pending_win_amount).toBe('51');
+        await expect(big).toBeEnabled();
+
+        const switched = commandResponse('double_up_switch');
+        await page.getByRole('button', { name: 'SWITCH', exact: true }).click();
+        const switchReceipt = (await (await switched).json()).data;
+        expect(switchReceipt.action_result.status).toBe('Switched');
+        expect(switchReceipt.snapshot.double_up.current_round_index).toBe(0);
+        expect(switchReceipt.snapshot.credits.pending_win_amount).toBe('51');
+        await page.reload();
+        await expect(big).toBeEnabled();
+        await expect(half).toBeDisabled();
+
+        const guessed = commandResponse('double_up_guess');
+        await big.click();
+        const guess = (await (await guessed).json()).data;
+        console.log(JSON.stringify({ dealer: switchReceipt.action_result.dealerCard.code,
+            challenger: guess.action_result.challengerCard.code, result: guess.action_result.status }));
+        expect(guess.action_result.status).toBe('Win');
+        expect(switchReceipt.action_result.dealerCard.code).toBe('4H');
+        expect(guess.action_result.challengerCard.code).toBe('8D');
+        expect(guess.snapshot.double_up.current_round_index).toBe(1);
+        expect(guess.snapshot.credits.pending_win_amount).toBe('102');
+        await expect(half).toBeDisabled();
+        await expect(half).toBeEnabled();
+        await expect(win).toHaveText('WIN 102');
+
+        const dropped = Promise.withResolvers();
+        await page.route(cabinetCommandPath, async route => {
+            if (route.request().postDataJSON().command_type !== 'take_half') return route.continue();
+            const response = await route.fetch();
+            dropped.resolve((await response.json()).data);
+            await route.abort('failed');
+        }, { times: 1 });
+        const replayed = commandResponse('take_half');
+        await half.click();
+        const second = await dropped.promise;
+        expect(second.status).toBe('accepted');
+        expect(second.snapshot.credits.machine_credits).toBe('101');
+        expect(second.snapshot.credits.pending_win_amount).toBe('51');
+        const replay = (await (await replayed).json()).data;
+        expect(replay.status).toBe('duplicate');
+        expect(replay.snapshot).toEqual(second.snapshot);
+        expect(halfRequests).toHaveLength(3);
+        expect(halfRequests[1].payload).toEqual({ round_id: round, expected_round_index: 1 });
+        expect(halfRequests[2]).toEqual(halfRequests[1]);
+        await expect(half).toBeDisabled();
+        await expect(score).toBeEnabled();
+        await expect(cabinetCredits).toHaveText('101');
+        await expect(win).toHaveText('WIN 51');
+        const collected = commandResponse('take_score');
+        await score.click();
+        expect((await (await collected).json()).data.status).toBe('accepted');
+        await expect(cabinetCredits).toHaveText('152');
+        const settled = await readSnapshot();
+        expect(settled.credits.pending_win_amount).toBe('0');
+        expect(settled.credits.machine_credits).toBe('152');
+        expect(await awardEntries(round)).toHaveLength(1);
+        expect(errors).toEqual([]);
+    });
+});

@@ -347,7 +347,8 @@ public sealed partial class GameService
             "small" => BigSmallGuess.Small,
             _ => throw new InvalidOperationException("Guess must be Big or Small")
         };
-		var resolution = Lucky5DoubleUpEngine.ResolveGuess(round!.DoubleUpSession!, parsedGuess);
+		var previousRoundIndex = round.DoubleUpSession.CurrentRoundIndex;
+		var resolution = Lucky5DoubleUpEngine.ResolveGuess(round.DoubleUpSession, parsedGuess);
 		round.DoubleUpSession = resolution.Session;
 		var sessionBank = await RequireMachineSessionAsync(userId, round.MachineId, createIfMissing: false);
 		var noise = GenerateNoise(round.RoundEntropySeed, resolution.Session.CurrentRoundIndex);
@@ -357,6 +358,8 @@ public sealed partial class GameService
 		switch (resolution.Outcome)
 		{
 			case Lucky5DoubleUpOutcome.Win:
+				if (!resolution.Session.IsTerminal && resolution.Session.CurrentRoundIndex > previousRoundIndex)
+					round.TakeHalfUsed = false;
 				await store.SaveRoundAsync(round);
 				cursor = await store.AdvanceCabinetStateCursorAsync(userId, round.MachineId);
 				var winLuckyMult = resolution.Session.IsNoLoseActive
@@ -538,24 +541,27 @@ public sealed partial class GameService
 			SequenceNumber: cursor.SequenceNumber);
 	}
 
-	public async Task<DoubleUpResultDto> TakeHalfAsync(Guid userId, Guid roundId, CancellationToken cancellationToken)
+	public async Task<DoubleUpResultDto> TakeHalfAsync(Guid userId, Guid roundId, CancellationToken cancellationToken, int expectedRoundIndex = 0)
 	{
 		var probe = await store.GetRoundAsync(roundId);
 		if (probe == null || probe.UserId != userId)
 			throw new KeyNotFoundException("Round not found");
 		return await WithSessionGateAsync(userId, probe.MachineId, cancellationToken,
-			() => TakeHalfCoreAsync(userId, roundId, cancellationToken));
+			() => TakeHalfCoreAsync(userId, roundId, expectedRoundIndex));
 	}
 
-	private async Task<DoubleUpResultDto> TakeHalfCoreAsync(Guid userId, Guid roundId, CancellationToken cancellationToken)
+	private async Task<DoubleUpResultDto> TakeHalfCoreAsync(Guid userId, Guid roundId, int expectedRoundIndex)
 	{
 		var round = await store.GetRoundAsync(roundId);
 		if (round == null || round.UserId != userId)
 			throw new KeyNotFoundException("Round not found");
-		if (round.IsPayoutSettled)
+		if (round.IsPayoutSettled || round.DoubleUpSession is { IsTerminal: true })
 			throw new InvalidOperationException("Payout already settled");
+		var roundIndex = round.DoubleUpSession?.CurrentRoundIndex ?? 0;
+		if (expectedRoundIndex != roundIndex)
+			throw new InvalidOperationException("Double-up step changed. Restore the cabinet before taking half.");
 		if (round.TakeHalfUsed)
-			throw new InvalidOperationException("Take-half already used this round");
+			throw new InvalidOperationException("Take-half already used this step");
 
 		var machine = await RequireMachineAsync(round.MachineId);
 		var session = await RequireMachineSessionAsync(userId, round.MachineId, createIfMissing: false);
@@ -605,7 +611,7 @@ public sealed partial class GameService
 			DealerCard: round.DoubleUpSession != null ? ToCleanRoomDto(round.DoubleUpSession.DealerCard) : null,
 			SwitchesRemaining: switchesRemaining,
 			IsNoLoseActive: round.DoubleUpSession?.IsNoLoseActive ?? false,
-			CurrentRoundIndex: round.DoubleUpSession?.CurrentRoundIndex ?? 0,
+			CurrentRoundIndex: roundIndex,
 			Noise: noise,
 			CardTrail: round.DoubleUpSession is null ? null : BuildCardTrail(round.DoubleUpSession),
 			BoardHandRank: round.DoubleUpSession?.BoardHandRank?.ToString(),

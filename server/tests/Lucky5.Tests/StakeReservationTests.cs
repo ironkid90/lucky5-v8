@@ -34,6 +34,8 @@ public static class StakeReservationTests
             (nameof(ActiveRoundGuardsAsync), ActiveRoundGuardsAsync),
             (nameof(CancelledCommandAsync), CancelledCommandAsync),
             (nameof(SplitBeforeDoubleUpAsync), SplitBeforeDoubleUpAsync),
+            (nameof(SplitAfterProtectedAceWinAsync), SplitAfterProtectedAceWinAsync),
+            (nameof(SplitOnTerminalBoardsAsync), SplitOnTerminalBoardsAsync),
             (nameof(ForcedCashoutFinishesZeroCreditHandAsync), ForcedCashoutFinishesZeroCreditHandAsync),
             (nameof(InitialKentHands), InitialKentHands)
         ];
@@ -330,6 +332,70 @@ public static class StakeReservationTests
             Check(round.SettledAmount == 101m && f.Session.MachineCredits == opening + 101,
                 "Collect and retry must credit only the original 101 across both postings.");
         }
+    }
+
+    private static async Task SplitAfterProtectedAceWinAsync()
+    {
+        var f = await Fixture.CreateAsync();
+        var round = SeedDoubleUp(f, ["6H", "5S", "AD", "2D", "9S"]);
+        // An imported round has only the original used flag and a current board index.
+        round.TakeHalfUsed = true;
+        round.SettledAmount = 50;
+        round.DoubleUpSession = round.DoubleUpSession! with { CurrentAmount = 51, CurrentRoundIndex = 2 };
+        var switched = await f.Service.SwitchDealerAsync(f.UserId, round.RoundId, CancellationToken.None);
+        Check(switched.Status == "Lucky5" && switched.CurrentRoundIndex == 2 && switched.CurrentAmount == 204
+            && switched.IsNoLoseActive && round.TakeHalfUsed, "Switching to 5S must not restore a used legacy allowance.");
+        await Xunit.Assert.ThrowsAsync<InvalidOperationException>(() => f.Service.TakeHalfAsync(f.UserId, round.RoundId, CancellationToken.None, 2));
+        var won = await f.NewService().GuessDoubleUpAsync(f.UserId, round.RoundId, "Small", CancellationToken.None);
+        Check(won.Status == "Win" && won.ChallengerCard?.Code == "AD" && won.CurrentRoundIndex == 3
+            && won.CurrentAmount == 408 && won.IsNoLoseActive && !round.TakeHalfUsed,
+            "A nonterminal Ace win must preserve protection and grant the next allowance.");
+        await Xunit.Assert.ThrowsAsync<InvalidOperationException>(() => f.Service.TakeHalfAsync(f.UserId, round.RoundId, CancellationToken.None, 2));
+        var half = await f.Service.TakeHalfAsync(f.UserId, round.RoundId, CancellationToken.None, 3);
+        Check(half.CurrentAmount == 204 && half.CurrentRoundIndex == 3 && half.IsNoLoseActive && round.TakeHalfUsed,
+            "Splitting the advanced step must leave the existing protection in force.");
+    }
+
+    private static async Task SplitOnTerminalBoardsAsync()
+    {
+        foreach (var outcome in new[] { "SafeFail", "Lose", "MachineClosed" })
+        {
+            var f = await Fixture.CreateAsync();
+            // The board closes when its opening credit baseline plus the 102-credit win crosses the limit.
+            var limit = outcome == "MachineClosed" ? (int)f.Session.MachineCredits + 100 : 40_000_000;
+            var cards = outcome == "MachineClosed" ? new[] { "4H", "9D", "2C" } : new[] { "9H", "4D", "2C" };
+            var round = SeedDoubleUp(f, cards, limit);
+            if (outcome == "SafeFail") round.DoubleUpSession = round.DoubleUpSession! with { IsNoLoseActive = true };
+            var half = await f.Service.TakeHalfAsync(f.UserId, round.RoundId, CancellationToken.None);
+            Check(half.CurrentAmount == 51, "The terminal fixture must split 101 before resolving the guess.");
+            var finished = await f.NewService().GuessDoubleUpAsync(f.UserId, round.RoundId, "Big", CancellationToken.None);
+            var expected = outcome == "MachineClosed" ? 152 : outcome == "SafeFail" ? 101 : 50;
+            Check(finished.Status == outcome && round.IsPayoutSettled && round.OutstandingAward == 0
+                && round.TakeHalfUsed && round.SettledAmount == expected
+                && f.Session.IsMachineClosed == (outcome == "MachineClosed"), $"{outcome} must settle without opening an allowance.");
+            await Xunit.Assert.ThrowsAsync<InvalidOperationException>(() => f.Service.TakeHalfAsync(f.UserId, round.RoundId,
+                CancellationToken.None, finished.CurrentRoundIndex));
+        }
+
+        var small = await Fixture.CreateAsync();
+        var smallest = SeedDoubleUp(small, ["4H", "9D", "2C"]);
+        smallest.DoubleUpSession = smallest.DoubleUpSession! with { CurrentAmount = 1 };
+        await Xunit.Assert.ThrowsAsync<InvalidOperationException>(() => small.Service.TakeHalfAsync(small.UserId, smallest.RoundId, CancellationToken.None));
+        Check(!smallest.TakeHalfUsed && smallest.OutstandingAward == 1, "One credit must remain ineligible and unmodified.");
+    }
+
+    private static GameRound SeedDoubleUp(Fixture f, string[] codes, int limit = 40_000_000)
+    {
+        var deck = FiveCardDrawEngine.ParseCards(codes);
+        var round = new GameRound
+        {
+            UserId = f.UserId, MachineId = f.MachineId, BetAmount = f.MinBet, CloseThresholdAtDeal = limit,
+            IsCompleted = true, EnteredDoubleUp = true, WinAmount = 101m, OriginalWinAmount = 101m,
+            DoubleUpSession = Lucky5DoubleUpEngine.CreateSessionFromDeck(1, deck, 101, (int)f.Session.MachineCredits,
+                new Lucky5DoubleUpOptions(MaxCreditLimit: limit))
+        };
+        f.Store.ActiveRounds[round.RoundId] = round;
+        return round;
     }
 
     private static async Task ForcedCashoutFinishesZeroCreditHandAsync()

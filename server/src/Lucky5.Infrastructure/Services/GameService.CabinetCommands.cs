@@ -422,7 +422,10 @@ public sealed partial class GameService
 				return await SwapDoubleUpCardAsync(userId, GetRequiredGuidPayload(command.Payload, "round_id"), GetRequiredIntPayload(command.Payload, "swap_position"), cancellationToken);
 
 			case "take_half":
-				return await TakeHalfAsync(userId, GetRequiredGuidPayload(command.Payload, "round_id"), cancellationToken);
+				// Older envelopes can still act on step 0. They cannot authorize a later step.
+				var expectedRoundIndex = command.Payload.ContainsKey("expected_round_index")
+					? GetRequiredIntPayload(command.Payload, "expected_round_index") : 0;
+				return await TakeHalfAsync(userId, GetRequiredGuidPayload(command.Payload, "round_id"), cancellationToken, expectedRoundIndex);
 
 			case "take_score":
 				return await CashoutDoubleUpAsync(userId, GetRequiredGuidPayload(command.Payload, "round_id"), cancellationToken);

@@ -33,7 +33,7 @@ window.CabinetState = (function () {
             jackpots: null,
             currentHandRank: null,
             roundDoubleUpAvailable: false,
-            takeHalfUsedThisRound: false,
+            takeHalfUsedThisStep: false,
             duDealerCard: null,
             duCardTrail: [],
             duSwitchesRemaining: 0,
@@ -201,7 +201,7 @@ window.CabinetState = (function () {
             jackpots: typeof jackpots !== 'undefined' ? jackpots : null,
             currentHandRank: typeof currentHandRank !== 'undefined' ? currentHandRank : null,
             roundDoubleUpAvailable: typeof roundDoubleUpAvailable !== 'undefined' ? Boolean(roundDoubleUpAvailable) : false,
-            takeHalfUsedThisRound: typeof takeHalfUsedThisRound !== 'undefined' ? Boolean(takeHalfUsedThisRound) : false,
+            takeHalfUsedThisStep: typeof takeHalfUsedThisStep !== 'undefined' ? Boolean(takeHalfUsedThisStep) : false,
             duDealerCard: typeof duDealerCard !== 'undefined' ? duDealerCard : null,
             duCardTrail: typeof duCardTrail !== 'undefined' && Array.isArray(duCardTrail) ? duCardTrail : [],
             duSwitchesRemaining: typeof duSwitchesRemaining !== 'undefined' ? _safeNumber(duSwitchesRemaining, 0) : 0,
@@ -244,7 +244,8 @@ window.CabinetState = (function () {
             canGuess: !locked && (machine.gameState === 'doubleup' || (machine.gameState === 'win' && machine.roundDoubleUpAvailable && machine.winAmount > 0)),
             canSwitch: !locked && machine.gameState === 'doubleup' && machine.duSwitchesRemaining > 0,
             canTakeScore: !locked && (machine.gameState === 'win' || machine.gameState === 'doubleup'),
-            canTakeHalf: !locked && (machine.gameState === 'win' || machine.gameState === 'doubleup') && !machine.takeHalfUsedThisRound,
+            canTakeHalf: !locked && (machine.gameState === 'win' || machine.gameState === 'doubleup')
+                && machine.winAmount > 1 && !machine.takeHalfUsedThisStep,
             canCashOut: !locked && machine.machineCanCashOut,
             shouldShowIdleOverlay: machine.gameState === 'idle' && machine.holdIndexes.length === 0 && !machine.duDealerCard
         };
