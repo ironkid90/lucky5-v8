@@ -17,6 +17,10 @@ public sealed partial class GameService
             var session = await RequireMachineSessionAsync(userId, request.MachineId, true);
             if (request.ReservationId is Guid id && session.ReservationDealResults.TryGetValue(id, out var json))
             {
+                // Cabinet retries replay the original receipt by command ID. A new opt-in
+                // cannot initialize holds for a hand that has already been dealt.
+                if (initializeAdvisedHolds)
+                    throw new InvalidOperationException("Reservation already dealt. Restore the active hand to confirm holds.");
                 var replay = JsonSerializer.Deserialize<DealResultDto>(json, CabinetJsonOptions)!;
                 if (replay.BetAmount != request.BetAmount) throw new InvalidOperationException("Reservation retry amount conflicts");
                 return replay;

@@ -22,7 +22,7 @@ function runtime() {
     const c = { console, crypto: webcrypto, Date, setTimeout: cb => cb(),
         sessionStorage: { getItem: k => storage.get(k), setItem: (k,v) => storage.set(k,v), removeItem: k => storage.delete(k) },
         currentUsername: 'player', machineId: 1, clientStateVersion: 0, clientSequenceNumber: 0, cabinetSessionId: null, _lastAppliedStateVersion: 0,
-        _pendingCabinetCommand: null, _cabinetCommandBusy: false, _stageAnimations: 0, _deferredCabinetSnapshot: null,
+        _pendingCabinetCommand: null, _cabinetCommandBusy: false, _stageAnimations: 0, _dealPresentation: null, _deferredCabinetSnapshot: null,
         holdInputRecovery: null, holdNeedsSnapshot: false, cabinetModalOpen: false, cabinetDeparturePending: false,
         takeScoreAnimating: false, isSpectatorMode: false,
         reservedStake: 0, reservationId: null, reservationExpiresUtc: null, currentBet: 0, lastPlayedStake: 0, repeatStake: 0,
@@ -40,7 +40,7 @@ function runtime() {
         buildRoundSnapshotFromCabinetSnapshot: s => s?.game_state === 'hold' ? { roundId: s.hand.round_id, cards: s.hand.cards, heldIndexes: [] } : null,
         restoreRoundFromSnapshot: r => { c.roundId = r.roundId; c.gameState = 'hold'; },
         refreshIdleMachineState: () => { c.gameState = 'idle'; },
-        renderDealStage: (_cards, done) => done(),
+        renderDealStage: (_cards, done) => { if (c.finishDealPresentation(c._dealPresentation)) done(); },
         apiCall: async (_method, path, command) => { c.requests.push({ path, command }); return { accepted: true, snapshot: snapshot(c.clientStateVersion + 1, command.command_type === 'reserve_stake' ? command.payload.bet_amount : 0, ['deal', 'repeat_deal'].includes(command.command_type) ? 'hold' : 'idle') }; },
         fetchCabinetSnapshot: async () => c.latest || snapshot(c.clientStateVersion, c.reservedStake)
     };
@@ -51,7 +51,7 @@ function runtime() {
     vm.createContext(c);
     vm.runInContext(['syncStakeReservation', 'pendingCommandStorageKey', 'readPendingCabinetCommand', 'savePendingCabinetCommand', 'submitCabinetCommand',
         'recoverPendingCabinetCommand', 'applyCabinetSnapshot', 'receiveCabinetSnapshot', 'fetchAndRestoreFromSnapshot', 'applyFreshCabinetSnapshot',
-        'cabinetInputsLocked', 'needsHoldRecovery', 'cancelStakeReservation', 'doBet', 'doDeal', 'leaveMachine'].map(declaration).join('\n'), c);
+        'cabinetInputsLocked', 'needsHoldRecovery', 'cancelStakeReservation', 'doBet', 'finishDealPresentation', 'doDeal', 'leaveMachine'].map(declaration).join('\n'), c);
     return c;
 }
 test('BET reserves server credits before DEAL and mirrors the server reservation', async () => {

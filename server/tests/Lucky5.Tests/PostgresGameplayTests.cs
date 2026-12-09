@@ -49,7 +49,9 @@ public sealed class PostgresGameplayTests
             b.SubmitCabinetCommandAsync(user.Id, deal, CancellationToken.None));
         Xunit.Assert.All(receipts, receipt => Xunit.Assert.True(receipt.Accepted, receipt.Error?.Message));
         Xunit.Assert.Contains(receipts, receipt => receipt.Status == "duplicate");
+        var original = Xunit.Assert.Single(receipts, receipt => receipt.Status == "accepted");
         var advised = new[] { 0, 1, 2, 3 };
+        Xunit.Assert.NotNull(original.Snapshot!.Hand.RoundId);
         Xunit.Assert.All(receipts, receipt => Xunit.Assert.Equal(advised, receipt.Snapshot!.Hand.HeldIndexes));
 
         await using var recovered = new Lucky5DbContext(options);
@@ -65,8 +67,19 @@ public sealed class PostgresGameplayTests
             new Dictionary<string, object?> { ["round_id"] = restored.Hand.RoundId, ["hold_indexes"] = new[] { 0, 2 } }), CancellationToken.None);
         Xunit.Assert.True(held.Accepted, held.Error?.Message);
         Xunit.Assert.Equal(new[] { 0, 2 }, held.Snapshot!.Hand.HeldIndexes);
-        var dealReplay = await a.SubmitCabinetCommandAsync(user.Id, deal, CancellationToken.None);
-        Xunit.Assert.Equal("duplicate", dealReplay.Status);
+        AssertOriginalDeal(await a.SubmitCabinetCommandAsync(user.Id, deal, CancellationToken.None));
+
+        await using (var restartedContext = new Lucky5DbContext(options))
+        {
+            var restarted = Game(restartedContext);
+            AssertOriginalDeal(await restarted.SubmitCabinetCommandAsync(user.Id, deal, CancellationToken.None));
+            var current = await restarted.GetCabinetSnapshotAsync(user.Id, machine.Id, CancellationToken.None);
+            Xunit.Assert.Equal(held.StateVersion, current.StateVersion);
+            Xunit.Assert.Equal(original.Snapshot.Hand.RoundId, current.Hand.RoundId);
+            Xunit.Assert.Equal(held.Snapshot.Hand.HeldIndexes, current.Hand.HeldIndexes);
+            Xunit.Assert.Equal(1, await restartedContext.WalletLedgers.CountAsync(entry => entry.UserId == user.Id && entry.TransactionType == "Bet"));
+            Xunit.Assert.Equal(1, await restartedContext.GameRounds.CountAsync(round => round.UserId == user.Id));
+        }
         var expired = await recovered.Set<MachineSeatLease>().SingleAsync(row => row.MachineId == machine.Id);
         expired.ExpiresUtc = DateTime.UtcNow.AddSeconds(-1);
         await recovered.SaveChangesAsync();
@@ -87,6 +100,21 @@ public sealed class PostgresGameplayTests
         CabinetCommandDto Command(string type, long version, Dictionary<string, object?> payload)
             => new("cabinet_command", "cabinet.v1", Guid.NewGuid(), type, initial.Session.SessionId, machine.Id,
                 version, Guid.NewGuid().ToString("N"), version + 1, DateTime.UtcNow, payload);
+
+        void AssertOriginalDeal(CabinetCommandResultDto replay)
+        {
+            Xunit.Assert.True(replay.Accepted);
+            Xunit.Assert.Equal("duplicate", replay.Status);
+            Xunit.Assert.Equal(original.CommandId, replay.CommandId);
+            Xunit.Assert.Equal(original.IdempotencyKey, replay.IdempotencyKey);
+            Xunit.Assert.Equal(original.StateVersion, replay.StateVersion);
+            Xunit.Assert.Equal(original.SequenceNumber, replay.SequenceNumber);
+            Xunit.Assert.Equal(original.Snapshot.StateVersion, replay.Snapshot!.StateVersion);
+            Xunit.Assert.Equal(original.Snapshot.Hand.RoundId, replay.Snapshot.Hand.RoundId);
+            Xunit.Assert.Equal(advised, replay.Snapshot.Hand.HeldIndexes);
+            Xunit.Assert.Equal(advised, replay.Snapshot.Hand.AdvisedHolds);
+            Xunit.Assert.Equal(original.Snapshot.Hand.Cards, replay.Snapshot.Hand.Cards);
+        }
     }
 
     [PostgresFact]

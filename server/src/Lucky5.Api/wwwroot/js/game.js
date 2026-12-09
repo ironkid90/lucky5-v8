@@ -197,6 +197,7 @@ function _discardDeferredServerSnapshot() {
 
 // Number of card-stage animations currently running (deal/draw choreography).
 let _stageAnimations = 0;
+let _dealPresentation = null;
 
 // Deferred-snapshot sentinel for "server says machine went idle/closed" pushes
 // that arrive mid-animation (no round snapshot to build).
@@ -443,13 +444,23 @@ function hasCabinetStage() {
     return Boolean(window.CabinetStage) && Boolean(window.GAME_CONFIG?.features?.enableCabinetStage);
 }
 
+function finishDealPresentation(presentation) {
+    if (!presentation || _dealPresentation !== presentation) return false;
+    _dealPresentation = null;
+    if (presentation.revealing) _stageAnimations--;
+    if (window.CabinetState) CabinetState.setPresentationLocked(false);
+    return true;
+}
+
 function renderDealStage(cardData, onComplete) {
+    const presentation = _dealPresentation;
+    presentation.revealing = true;
     _stageAnimations++;
     setButtonStates();
     const done = () => {
-        _stageAnimations = Math.max(0, _stageAnimations - 1);
-        if (onComplete) onComplete();
+        if (!finishDealPresentation(presentation)) return;
         _flushDeferredServerSnapshot();
+        onComplete();
     };
     if (hasCabinetStage()) {
         CabinetStage.dealCards(cardData, done);
@@ -674,6 +685,10 @@ function clearCurrentMachineSelection() {
 }
 
 function resetGameRuntimeState({ clearSelection = false } = {}) {
+    if (finishDealPresentation(_dealPresentation)) {
+        window.CabinetStage?.cancelDeal?.();
+        window.CabinetTransition?.flush();
+    }
     stopShuffle();
     hideDuInfo();
     clearLucky5Effects();
@@ -2445,6 +2460,8 @@ async function doDeal() {
         }
         playPress();
         gameState = 'dealing';
+        const presentation = { revealing: false };
+        _dealPresentation = presentation;
         if (window.CabinetState) CabinetState.setPresentationLocked(true);
         setButtonStates();
         showMessage('DEALING...');
@@ -2456,12 +2473,12 @@ async function doDeal() {
         resetDoubleUpPanelState();
         duDealerCard = null;
 
-        const dealtMachine = machineId;
         try {
             const payload = { bet_amount: stake, initialize_advised_holds: true };
             const snapshot = hasReservation
                 ? await submitCabinetCommand('deal', { ...payload, reservation_id: reservationId })
                 : await submitCabinetCommand('repeat_deal', payload);
+            if (_dealPresentation !== presentation) return;
             const result = buildRoundSnapshotFromCabinetSnapshot(snapshot);
             if (!result || !Array.isArray(result.cards)) {
                 throw new Error(`Deal response missing cards (keys: ${Object.keys(result || {}).join(',')})`);
@@ -2478,8 +2495,6 @@ async function doDeal() {
 
             renderDealStage(cards, () => {
                 // A newer snapshot can include an edit or CLEAR from another session during the reveal.
-                _flushDeferredServerSnapshot();
-                if (machineId !== dealtMachine) return;
                 if (gameState === 'hold' && roundId === result.roundId && clientStateVersion === dealVersion) {
                     if (_lastAppliedStateVersion < dealVersion) receiveCabinetSnapshot(snapshot);
                     const advice = result.advisedHolds;
@@ -2488,11 +2503,10 @@ async function doDeal() {
                     showMessage(autoHeld ? 'AUTO HOLD' : 'PRESS HOLDS TO KEEP CARD');
                 }
                 setButtonStates();
-                if (window.CabinetState) CabinetState.setPresentationLocked(false);
             });
         } catch (e) {
+            if (!finishDealPresentation(presentation)) return;
             gameState = 'idle';
-            if (window.CabinetState) CabinetState.setPresentationLocked(false);
             try {
                 await fetchAndRestoreFromSnapshot();
                 if (e.definitive) showMessage(e.message, 'lose');
@@ -2502,7 +2516,6 @@ async function doDeal() {
                 updateIdleOverlayVisibility();
             }
             setButtonStates();
-        } finally {
             _flushDeferredServerSnapshot();
         }
     } else if (gameState === 'hold') {

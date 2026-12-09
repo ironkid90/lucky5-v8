@@ -1464,6 +1464,8 @@ test.describe('Server auto-hold advice', () => {
         const cards = page.locator('#card-area .card-slot');
         const currentMask = () => cards.evaluateAll(slots => slots.filter(slot => slot.classList.contains('held')).map(slot => Number(slot.dataset.slot)));
         const keyMask = () => keys.evaluateAll(buttons => buttons.filter(button => button.classList.contains('active')).map(button => Number(button.dataset.index)));
+        const visibleCodes = () => cards.locator('.card-front').evaluateAll(images => images.map(img =>
+            new URL(img.src).pathname.split('/').at(-1).replace(/\.png$/, '').replace(/^T/, '10')));
         const commands = [];
         const pageErrors = [];
         let suppressRealtime = false;
@@ -1489,14 +1491,14 @@ test.describe('Server auto-hold advice', () => {
         await fundMachine();
         const scenarios = [
             { name: 'open-ended', cards: ['6H', '7H', '8H', '9D', 'KS'], advice: [0, 1, 2, 3] },
-            { name: 'ace-low', cards: ['AC', '2H', '3H', '4S', '9S'], advice: [0, 1, 2, 3], repeat: true },
+            { name: 'ace-low', cards: ['AC', '2H', '3H', '4S', '9S'], afterDraw: ['AD', 'JS', 'AS', '3S', 'KC'], advice: [0, 1, 2, 3], repeat: true },
             { name: 'made full house', cards: ['JD', 'JC', 'JS', '8C', '8D'], advice: [0, 1, 2, 3, 4] },
-            { name: 'unpaid pair', cards: ['4C', '10C', '4D', '7C', '6S'], advice: [0, 2] },
-            { name: 'four-flush', cards: ['9S', '6S', '5S', 'KS', '8D'], advice: [0, 1, 2, 3] },
-            { name: 'inside straight', cards: ['6D', '7C', '9D', '10C', 'AD'], advice: [0, 1, 2, 3], loseDeal: true },
-            { name: 'duplicate ranks', cards: ['6H', '6C', '7D', '8S', '9D'], advice: [1, 2, 3, 4] },
-            { name: 'no hold and explicit empty advice', cards: ['2C', 'QD', '8H', '5H', '10H'], advice: [] },
-            { name: 'advice omitted from DEAL reply', cards: ['4C', '10C', '4D', '7C', '6S'], advice: [0, 2], omitAdvice: true }
+            { name: 'unpaid pair', cards: ['4C', '10C', '4D', '7C', '6S'], afterDraw: ['4C', 'QC', '4D', '6D', 'AD'], advice: [0, 2] },
+            { name: 'four-flush', cards: ['9S', '6S', '5S', 'KS', '8D'], afterDraw: ['9S', '6S', '5S', 'KS', 'JH'], advice: [0, 1, 2, 3] },
+            { name: 'inside straight', cards: ['6D', '7C', '9D', '10C', 'AD'], afterDraw: ['6D', '7C', '9D', '10C', '10S'], advice: [0, 1, 2, 3], loseDeal: true },
+            { name: 'duplicate ranks', cards: ['6H', '6C', '7D', '8S', '9D'], afterDraw: ['3C', '6C', '7D', '8S', '9D'], advice: [1, 2, 3, 4] },
+            { name: 'no hold and explicit empty advice', cards: ['2C', 'QD', '8H', '5H', '10H'], afterDraw: ['KS', 'JD', 'AD', '2H', '7C'], advice: [] },
+            { name: 'advice omitted from DEAL reply', cards: ['4C', '10C', '4D', '7C', '6S'], afterDraw: ['4C', 'QC', '4D', '6D', 'AD'], advice: [0, 2], omitAdvice: true }
         ];
         for (const scenario of scenarios) {
             await test.step(scenario.name, async () => {
@@ -1562,8 +1564,7 @@ test.describe('Server auto-hold advice', () => {
                 await expect(deal).toBeEnabled({ timeout: 15000 });
                 await expect.poll(currentMask).toEqual(scenario.advice);
                 expect(await keyMask()).toEqual(scenario.advice);
-                const visibleCards = await cards.locator('.card-front').evaluateAll(images => images.map(img =>
-                    new URL(img.src).pathname.split('/').at(-1).replace(/\.png$/, '').replace(/^T/, '10')));
+                const visibleCards = await visibleCodes();
                 expect(visibleCards).toEqual(scenario.cards);
                 expect(commands.slice(firstCommand).map(command => command.command_type))
                     .toEqual(scenario.loseDeal ? [dealType, dealType] : [dealType]);
@@ -1642,6 +1643,13 @@ test.describe('Server auto-hold advice', () => {
                 }
 
                 const beforeDraw = await readSnapshot();
+                await page.evaluate(() => {
+                    const original = CabinetStage.drawCards;
+                    CabinetStage.drawCards = (hand, held, complete) => {
+                        CabinetStage.drawCards = original;
+                        original(hand, held, () => { window.finishAdviceDraw = complete; });
+                    };
+                });
                 const drawn = commandResponse('draw');
                 await deal.click();
                 const draw = await drawn;
@@ -1649,8 +1657,15 @@ test.describe('Server auto-hold advice', () => {
                 expect(draw.request().postDataJSON().payload).toEqual({ round_id: initial.hand.round_id, hold_indexes: drawMask });
                 expect(result.status).toBe('accepted');
                 expect(result.state_version).toBe(beforeDraw.state_version + 1);
-                for (const index of drawMask) expect(result.action_result.cards[index].code).toBe(scenario.cards[index]);
-                console.log(JSON.stringify({ case: scenario.name, drawMask, version: result.state_version }));
+                const expectedCards = scenario.afterDraw ?? scenario.cards;
+                expect(result.action_result.cards.map(card => card.code)).toEqual(expectedCards);
+                await page.waitForFunction(() => typeof window.finishAdviceDraw === 'function');
+                expect(await visibleCodes()).toEqual(expectedCards);
+                await page.evaluate(() => {
+                    window.finishAdviceDraw();
+                    delete window.finishAdviceDraw;
+                });
+                console.log(JSON.stringify({ case: scenario.name, drawMask, resultCards: expectedCards, version: result.state_version }));
                 if (result.action_result.winAmount > 0) {
                     const collected = commandResponse('take_score');
                     await score.click();
@@ -1661,5 +1676,130 @@ test.describe('Server auto-hold advice', () => {
             });
         }
         expect(pageErrors).toEqual([]);
+    });
+});
+
+test.describe('DEAL presentation', () => {
+    test.skip(process.env.LUCKY5_BROWSER_FIXTURE !== '1', 'Requires the isolated advice fixture');
+    test.use({ baseURL: 'http://127.0.0.1:5078' });
+
+    test('leaving during a deal reveal releases only the outgoing cabinet lock', async ({ page }) => {
+        const { signIn, openMachine, fundMachine, readSnapshot, commandResponse } = cabinetFixture(page, 2, 650);
+        const bet = page.locator('#btn-bet');
+        const deal = page.locator('#btn-deal');
+        const hold = page.locator('.cab-hold').first();
+        const errors = [];
+        page.on('pageerror', error => errors.push(error.message));
+        await signIn();
+        await openMachine(2);
+        await fundMachine();
+        await page.evaluate(() => {
+            const original = CabinetStage.dealCards;
+            window.dealRevealCallbacks = [];
+            CabinetStage.dealCards = (cards, complete) => original(cards, complete
+                ? () => window.dealRevealCallbacks.push(complete) : undefined);
+        });
+        const startDeal = async () => {
+            await bet.click();
+            const received = commandResponse('deal');
+            await deal.click();
+            const result = (await (await received).json()).data;
+            expect(result.status).toBe('accepted');
+            return result.snapshot;
+        };
+        const revealState = () => page.evaluate(() => ({
+            locked: CabinetState.get().presentation.locked,
+            activeAnimations: _stageAnimations,
+            buttonDisabled: document.querySelector('#btn-bet').disabled
+        }));
+        const outgoing = await startDeal();
+        await page.waitForFunction(() => window.dealRevealCallbacks.length === 1);
+        await expect(hold).toBeDisabled();
+        expect(await revealState()).toEqual({ locked: true, activeAnimations: 1, buttonDisabled: true });
+        await page.locator('#btn-menu').click();
+        await page.locator('#game-back-lobby').click();
+        await page.locator('#admin-modal-btn-confirm').click();
+        await expect(page.locator('#lobby-screen.active')).toBeVisible();
+        await openMachine(3);
+        expect(await revealState()).toMatchObject({ locked: false, activeAnimations: 0 });
+        expect((await readSnapshot(3)).game_state).toBe('idle');
+        await fundMachine(3, 10_000);
+        const incoming = await startDeal();
+        await page.waitForFunction(() => window.dealRevealCallbacks.length === 2);
+        await page.evaluate(() => window.dealRevealCallbacks[0]());
+        expect(await revealState()).toEqual({ locked: true, activeAnimations: 1, buttonDisabled: true });
+        await expect(hold).toBeDisabled();
+        await expect(deal).toBeDisabled();
+        expect(incoming.hand.round_id).not.toBe(outgoing.hand.round_id);
+        expect((await readSnapshot(3)).hand).toEqual(incoming.hand);
+        await page.evaluate(() => window.dealRevealCallbacks[1]());
+        await expect(hold).toBeEnabled();
+        await expect(deal).toBeEnabled();
+        expect(await revealState()).toMatchObject({ locked: false, activeAnimations: 0 });
+        expect(errors).toEqual([]);
+    });
+});
+
+test.describe('Consumed reservation replay', () => {
+    test.skip(process.env.LUCKY5_BROWSER_FIXTURE !== '1', 'Requires the isolated advice fixture');
+    test.use({ baseURL: 'http://127.0.0.1:5079' });
+
+    test('a cabinet opt-in cannot initialize a reservation consumed by legacy DEAL', async ({ page }) => {
+        const { signIn, openMachine, fundMachine, readSnapshot, commandResponse } = cabinetFixture(page, 1, 5_000);
+        await signIn();
+        await openMachine(1);
+        await fundMachine();
+        const reserved = commandResponse('reserve_stake');
+        await page.locator('#btn-bet').click();
+        const before = (await (await reserved).json()).data.snapshot;
+        const legacyPayload = { machineId: 1, betAmount: Number(before.credits.reserved_stake), reservationId: before.credits.reservation_id };
+        const post = (path, body) => page.evaluate(async ({ path, body }) => {
+            const response = await fetch(path, { method: 'POST', headers: {
+                Authorization: 'Bearer ' + sessionStorage.getItem('lucky5_token'), 'Content-Type': 'application/json'
+            }, body: JSON.stringify(body) });
+            return { httpStatus: response.status, data: (await response.json()).data };
+        }, { path, body });
+        const legacy = await post('/api/Game/deal', legacyPayload);
+        expect(legacy.httpStatus).toBe(200);
+        const original = await readSnapshot();
+        expect(original.hand.round_id).toBe(legacy.data.roundId);
+        expect(original.hand.advised_holds).toEqual([0, 1, 2, 3]);
+        expect(original.hand.held_indexes).toEqual([]);
+        await page.reload();
+        const held = commandResponse('hold');
+        await page.locator('.cab-hold[data-index="4"]').click();
+        const edited = (await (await held).json()).data.snapshot;
+        expect(edited.hand.held_indexes).toEqual([4]);
+        expect(edited.state_version).toBe(original.state_version + 1);
+        const changed = await post('/api/Game/cabinet/command', {
+            message_type: 'cabinet_command', schema_version: 'cabinet.v1',
+            command_id: crypto.randomUUID(), idempotency_key: crypto.randomUUID(),
+            command_type: 'deal', machine_id: 1, session_id: edited.session.session_id,
+            expected_state_version: edited.state_version, client_sequence_number: edited.sequence_number + 1,
+            sent_at_utc: new Date().toISOString(),
+            payload: { bet_amount: legacyPayload.betAmount, reservation_id: legacyPayload.reservationId, initialize_advised_holds: true }
+        });
+        const restored = await readSnapshot();
+        console.log(JSON.stringify({ legacyRetry: changed.data.status, versionBeforeRetry: edited.state_version,
+            versionAfterRetry: restored.state_version, held: restored.hand.held_indexes, advice: restored.hand.advised_holds }));
+        expect(changed.httpStatus).toBe(400);
+        expect(changed.data).toMatchObject({ accepted: false, status: 'rejected', error: {
+            code: 'COMMAND_REJECTED', message: expect.stringContaining('Reservation already dealt')
+        } });
+        expect(changed.data.action_result).toBeUndefined();
+        expect(changed.data.snapshot.hand).toEqual(edited.hand);
+        expect(restored.hand).toEqual(edited.hand);
+        expect(restored.credits).toEqual(edited.credits);
+        expect(restored.state_version).toBe(edited.state_version);
+        const legacyRetry = await post('/api/Game/deal', legacyPayload);
+        expect(legacyRetry).toEqual(legacy);
+        expect((await readSnapshot()).hand).toEqual(edited.hand);
+        const wagerCount = await page.evaluate(async () => {
+            const history = await fetch('/api/Auth/MemberHistory', {
+                headers: { Authorization: 'Bearer ' + sessionStorage.getItem('lucky5_token') }
+            });
+            return (await history.json()).data;
+        });
+        expect(wagerCount.filter(entry => entry.type === 'Bet' && entry.reference === legacy.data.roundId.replaceAll('-', ''))).toHaveLength(1);
     });
 });
