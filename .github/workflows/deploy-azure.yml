@@ -59,7 +59,7 @@ jobs:
       runtime: ${{ steps.scope.outputs.runtime }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
 
@@ -112,7 +112,7 @@ jobs:
       id-token: 'write'   # required for OIDC federated login
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
 
       - name: Log in to Azure (OIDC)
         uses: azure/login@v3
