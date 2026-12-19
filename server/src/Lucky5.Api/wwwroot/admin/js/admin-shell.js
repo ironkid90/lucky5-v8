@@ -10,6 +10,11 @@
  * Include on every admin/*.html page except login.html.
  */
 (function attachLucky5AdminShell(global) {
+    if (!global.Lucky5Analytics && global.document) {
+        var analyticsScript = global.document.createElement('script');
+        analyticsScript.src = '/js/product-analytics.js?v=1';
+        global.document.head.appendChild(analyticsScript);
+    }
     'use strict';
 
     function currentPageName() {
@@ -25,6 +30,7 @@
         var role = session && session.profile && session.profile.role ? String(session.profile.role).toLowerCase() : '';
         if (!session || (role !== 'admin' && !(role === 'agent' && currentPageName() === 'agents.html'))) {
             if (global.AdminSession) global.AdminSession.clear();
+                if (global.Lucky5Analytics) global.Lucky5Analytics.reset();
             global.location.href = 'login.html';
             return null;
         }

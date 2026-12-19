@@ -3589,6 +3589,7 @@ function storeUserInfo(username, role) {
 }
 
 function clearToken() {
+    if (window.Lucky5Analytics) window.Lucky5Analytics.reset();
     token = null;
     currentUsername = '';
     currentRole = 'player';
@@ -4029,6 +4030,13 @@ function renderGameGrid() {
 }
 
 async function openGame(gameId, selectedMachineId, options = {}) {
+    if (window.Lucky5Analytics) {
+        window.Lucky5Analytics.track('machine_selected', {
+            machine_id: selectedMachineId,
+            game_id: gameId,
+            as_spectator: Boolean(options.isSpectator)
+        });
+    }
     // If a machine ID was provided, set it as the current machine
     if (selectedMachineId) {
         machineId = selectedMachineId;
@@ -4045,6 +4053,11 @@ async function openGame(gameId, selectedMachineId, options = {}) {
 async function showLobby() {
     activateShellScreen('lobby', 'lobby');
     updateLobbyBalance();
+    if (window.Lucky5Analytics) {
+        window.Lucky5Analytics.track('lobby_viewed', {
+            wallet_balance: walletBalance
+        });
+    }
     updateLobbyUsername();
     if (window.CabinetBonus) CabinetBonus.checkAndShowBanner();
     // Load machines from backend before rendering
@@ -4943,6 +4956,16 @@ async function backToLobbyFromGame() {
 async function enterLobbyAfterLogin(profileData) {
     walletBalance = profileData.walletBalance;
     storeUserInfo(profileData.username, profileData.role);
+    if (window.Lucky5Analytics) {
+        window.Lucky5Analytics.identify(profileData.userId, {
+            role: profileData.role,
+            agent_id: profileData.agentId
+        });
+        window.Lucky5Analytics.track('login_completed', {
+            role: profileData.role,
+            wallet_balance: profileData.walletBalance
+        });
+    }
     $('#auth-screen').style.display = 'none';
     if (window.CabinetFirebase) {
         try {
@@ -5072,6 +5095,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     window.addEventListener('resize', updateViewportUnit);
     window.addEventListener('orientationchange', updateViewportUnit);
     debugLog('boot', { apiBase: API, userAgent: navigator.userAgent });
+    if (window.Lucky5Analytics) window.Lucky5Analytics.track('auth_screen_viewed', { mode: 'login' });
     updateMenuVisibility();
     updateLobbyUsername();
     
