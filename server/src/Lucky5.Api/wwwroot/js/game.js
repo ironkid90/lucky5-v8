@@ -5120,6 +5120,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const authToggle = $('#auth-toggle');
     const authForm = $('#auth-form');
     let isLogin = true;
+    let pendingSignup = null;
 
     if (authForm) {
         authForm.addEventListener('submit', (e) => {
@@ -5137,62 +5138,116 @@ document.addEventListener('DOMContentLoaded', async () => {
                 ? '<span class="auth-toggle-label">NO ACCOUNT?</span> <span>SIGN UP</span>'
                 : '<span class="auth-toggle-label">HAVE ACCOUNT?</span> <span>LOGIN</span>';
             if (authError) authError.textContent = '';
+            pendingSignup = null;
+            if (otpInput) otpInput.value = '';
+            showOtpPanel(false);
         });
     }
 
+    const otpPanel = $('#otp-panel');
+    const otpInput = $('#auth-otp');
+    const verifyOtpBtn = $('#auth-verify-otp');
+    const resendOtpBtn = $('#auth-resend-otp');
+
+    const setAuthBusy = (busy, label) => {
+        if (authBtn) {
+            authBtn.disabled = busy;
+            authBtn.textContent = label || (isLogin ? 'LOGIN' : 'SIGN UP');
+        }
+        if (verifyOtpBtn) verifyOtpBtn.disabled = busy;
+        if (resendOtpBtn) resendOtpBtn.disabled = busy;
+    };
+
+    const showOtpPanel = (show) => {
+        if (!otpPanel) return;
+        otpPanel.hidden = !show;
+        if (show) otpInput?.focus();
+    };
+
+    const authFailureMessage = (error, fallback) => {
+        const status = Number(error?.status || error?.data?.status || 0);
+        if (status === 409) return 'That username is already in use.';
+        if (status === 429) return 'Too many attempts. Please wait and try again.';
+        if (status === 403) return 'Registration is unavailable on this service.';
+        if (status === 400) return 'The details could not be accepted. Check the code and try again.';
+        if (!navigator.onLine) return 'You appear to be offline. Check your connection and try again.';
+        return fallback;
+    };
+
+    const finishLogin = async (username, password) => {
+        const data = await doLogin(username, password);
+        const accessToken = data?.tokens?.accessToken || data?.tokens?.AccessToken || data?.accessToken;
+        if (!accessToken) throw new Error('Access token missing from login response');
+        storeToken(accessToken);
+        const profileData = data.profile || data.Profile || data;
+        await enterLobbyAfterLogin(profileData);
+    };
+
     if (authBtn) {
         authBtn.addEventListener('click', async () => {
-            console.log('[Auth] Submit click triggered. isLogin =', isLogin);
             const usernameInput = $('#auth-username');
             const passwordInput = $('#auth-password');
             const username = usernameInput ? usernameInput.value.trim() : '';
             const password = passwordInput ? passwordInput.value.trim() : '';
-            
             if (!username || !password) {
                 if (authError) authError.textContent = 'Fill in all fields';
                 return;
             }
             if (authError) authError.textContent = '';
-            authBtn.disabled = true;
-            authBtn.textContent = 'LOADING...';
-
+            setAuthBusy(true, 'LOADING...');
             try {
-                let profileData;
                 if (isLogin) {
-                    console.log('[Auth] Attempting doLogin for user:', username);
-                    const data = await doLogin(username, password);
-                    console.log('[Auth] Login response data:', data);
-                    const accessToken = data?.tokens?.accessToken || data?.tokens?.AccessToken || data?.accessToken;
-                    if (!accessToken) {
-                        throw new Error('Access token missing from login response');
-                    }
-                    storeToken(accessToken);
-                    profileData = data.profile || data.Profile || data;
-                } else {
-                    console.log('[Auth] Attempting doSignup for user:', username);
-                    const signup = await doSignup(username, password);
-                    const previewCode = signup?.otp?.previewCode;
-                    if (!previewCode) {
-                        throw new Error('OTP preview unavailable. Verify the account before cabinet login.');
-                    }
-                    await doVerifyOtp(username, previewCode);
-                    const data = await doLogin(username, password);
-                    const accessToken = data?.tokens?.accessToken || data?.tokens?.AccessToken || data?.accessToken;
-                    if (!accessToken) {
-                        throw new Error('Access token missing from login response');
-                    }
-                    storeToken(accessToken);
-                    profileData = data.profile || data.Profile || data;
+                    await finishLogin(username, password);
+                    return;
                 }
-                await enterLobbyAfterLogin(profileData);
+                pendingSignup = { username, password };
+                await doSignup(username, password);
+                showOtpPanel(true);
+                if (authError) authError.textContent = 'Enter the confirmation code sent to your account.';
+                setAuthBusy(false, 'SIGN UP');
             } catch (e) {
-                console.error('[Auth] Error during auth:', e);
-                if (authError) authError.textContent = e.message || 'Authentication failed';
-                authBtn.disabled = false;
-                authBtn.textContent = isLogin ? 'LOGIN' : 'SIGN UP';
+                console.error('[Auth] Sign-up/login failed', e);
+                pendingSignup = null;
+                showOtpPanel(false);
+                if (authError) authError.textContent = authFailureMessage(e, 'Authentication failed. Please try again.');
+                setAuthBusy(false);
             }
         });
     }
+
+    verifyOtpBtn?.addEventListener('click', async () => {
+        const otpCode = otpInput?.value.trim() || '';
+        if (!pendingSignup || !/^\d{4,8}$/.test(otpCode)) {
+            if (authError) authError.textContent = 'Enter the confirmation code from your message.';
+            return;
+        }
+        setAuthBusy(true, 'VERIFYING...');
+        try {
+            await doVerifyOtp(pendingSignup.username, otpCode);
+            const signup = pendingSignup;
+            pendingSignup = null;
+            showOtpPanel(false);
+            await finishLogin(signup.username, signup.password);
+        } catch (e) {
+            console.error('[Auth] OTP verification failed', e);
+            if (authError) authError.textContent = authFailureMessage(e, 'That confirmation code is invalid or expired.');
+            setAuthBusy(false, 'SIGN UP');
+        }
+    });
+
+    resendOtpBtn?.addEventListener('click', async () => {
+        if (!pendingSignup) return;
+        setAuthBusy(true, 'RESENDING...');
+        try {
+            await apiCall('POST', '/api/Auth/resend-otp', { username: pendingSignup.username });
+            if (authError) authError.textContent = 'A new confirmation code was requested.';
+        } catch (e) {
+            console.error('[Auth] OTP resend failed', e);
+            if (authError) authError.textContent = authFailureMessage(e, 'Unable to resend the code right now.');
+        } finally {
+            setAuthBusy(false, 'SIGN UP');
+        }
+    });
 
     bindSingleButton('btn-bet', doBet);
     bindSingleButton('btn-deal', doDeal);

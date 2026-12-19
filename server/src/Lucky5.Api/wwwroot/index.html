@@ -106,6 +106,12 @@
                         <input type="password" id="auth-password" placeholder="PASSWORD">
                         <button type="button" id="auth-submit" class="auth-btn">LOGIN</button>
                     </form>
+                    <div id="otp-panel" class="auth-otp-panel" hidden>
+                        <label for="auth-otp">CONFIRMATION CODE</label>
+                        <input type="text" id="auth-otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="ENTER CODE">
+                        <button type="button" id="auth-verify-otp" class="auth-btn">VERIFY CODE</button>
+                        <button type="button" id="auth-resend-otp" class="auth-link-btn">RESEND CODE</button>
+                    </div>
                     <div id="auth-toggle" class="auth-toggle"><span class="auth-toggle-label">NO ACCOUNT?</span> <span>SIGN UP</span></div>
                 </div>
             </div>
