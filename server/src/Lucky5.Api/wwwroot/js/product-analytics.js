@@ -8,6 +8,16 @@
     const MAX_PAYLOAD_BYTES = 4096;
     const EVENT_NAME_PATTERN = /^[a-z][a-z0-9_]{0,63}$/;
     const GUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    const ALLOWED_PROPERTY_NAMES = new Set([
+        'role', 'agent_id', 'mode', 'machine_id', 'game_id', 'as_spectator',
+        'wallet_balance', 'machines_available', 'bonus_available', 'amount', 'pool_balance',
+        'actor_role', 'is_first_funding', 'kind', 'bet_amount', 'round_id',
+        'machine_credits_after', 'variant', 'command_type', 'status', 'error_code', 'phase',
+        'hand_rank', 'win_amount', 'cards_held', 'jackpot_won', 'jackpot_amount',
+        'amount_at_risk', 'action', 'guess', 'outcome', 'step_index', 'amount_before',
+        'amount_after', 'steps', 'forced', 'rounds_played', 'machine_credits_left',
+        'target', 'success', 'platform', 'context', 'status_code', 'route', 'trace_id'
+    ]);
     const RESERVED_PROPERTY_NAMES = new Set([
         'username', 'user_name', 'name', 'full_name', 'email', 'phone', 'phone_number',
         'dob', 'date_of_birth', 'password', 'token', 'authorization', 'cookie',
@@ -26,6 +36,7 @@
     function safeKey(key) {
         return typeof key === 'string'
             && /^[a-z][a-z0-9_]{0,63}$/.test(key)
+            && ALLOWED_PROPERTY_NAMES.has(key.toLowerCase())
             && !RESERVED_PROPERTY_NAMES.has(key.toLowerCase());
     }
 
