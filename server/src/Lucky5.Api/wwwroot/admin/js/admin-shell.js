@@ -30,6 +30,7 @@
         var role = session && session.profile && session.profile.role ? String(session.profile.role).toLowerCase() : '';
         if (!session || (role !== 'admin' && !(role === 'agent' && currentPageName() === 'agents.html'))) {
             if (global.AdminSession) global.AdminSession.clear();
+                if (global.Lucky5Analytics) global.Lucky5Analytics.reset();
             global.location.href = 'login.html';
             return null;
         }
