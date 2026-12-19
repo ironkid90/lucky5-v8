@@ -5120,6 +5120,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const authToggle = $('#auth-toggle');
     const authForm = $('#auth-form');
     let isLogin = true;
+    let pendingSignup = null;
 
     if (authForm) {
         authForm.addEventListener('submit', (e) => {
@@ -5137,10 +5138,12 @@ document.addEventListener('DOMContentLoaded', async () => {
                 ? '<span class="auth-toggle-label">NO ACCOUNT?</span> <span>SIGN UP</span>'
                 : '<span class="auth-toggle-label">HAVE ACCOUNT?</span> <span>LOGIN</span>';
             if (authError) authError.textContent = '';
+            pendingSignup = null;
+            if (otpInput) otpInput.value = '';
+            showOtpPanel(false);
         });
     }
 
-    let pendingSignup = null;
     const otpPanel = $('#otp-panel');
     const otpInput = $('#auth-otp');
     const verifyOtpBtn = $('#auth-verify-otp');
@@ -5214,7 +5217,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     verifyOtpBtn?.addEventListener('click', async () => {
         const otpCode = otpInput?.value.trim() || '';
-        if (!pendingSignup || !/^\\d{4,8}$/.test(otpCode)) {
+        if (!pendingSignup || !/^\d{4,8}$/.test(otpCode)) {
             if (authError) authError.textContent = 'Enter the confirmation code from your message.';
             return;
         }
