@@ -27,7 +27,8 @@ window.CabinetStage = (function () {
             drawOutFrames:        Number(timing.drawOutFrames)        || 1,
             drawDurationFrames:   Number(timing.drawDurationFrames || timing.dealDurationFrames) || 11,
             drawRevealStartFrames:Number(timing.drawRevealStartFrames !== undefined ? timing.drawRevealStartFrames : (timing.dealBaseFrames || 5)) || 5,
-            shuffleFrameMs: Number(timing.shuffleFrameMs) || 100,
+            shuffleCycleTicks: Number(timing.shuffleCycleTicks) || 12,
+            shuffleFlipTicks: Number(timing.shuffleFlipTicks) || 2,
             lucky5ActiveMs: Number(timing.lucky5FlashDurationMs) || 1000
         };
 
@@ -44,7 +45,7 @@ window.CabinetStage = (function () {
     let _duDealerCard = null;
     let _activeDealToken = null;
     let _activeDrawToken = null;
-    let _activeShuffleToken = null;
+    let _activeShuffle = null;
     let _lucky5Token = null;
 
     function _normalizeSuit(value) {
@@ -153,7 +154,7 @@ window.CabinetStage = (function () {
     function resolveCardFaceSrc(cardLike) {
         const card = _asCard(cardLike);
         return card && card.code
-            ? `/assets/images/cards/${card.code}.png`
+            ? window.Lucky5HQ.cardAssetUrl(`cards/${card.code}.png`)
             : _config.cardBack;
     }
 
@@ -173,9 +174,13 @@ window.CabinetStage = (function () {
     function _getCardTemplate(inputCard) {
             const card = _asCard(inputCard);
             const code = card && card.code ? card.code.toUpperCase() : 'BACK';
+            // Cache key must include the HQ state so toggling the layer
+            // re-renders faces from the correct asset root.
+            const hqTag = (window.Lucky5HQ && window.Lucky5HQ.isOn()) ? ':hq' : ':std';
+            const cacheKey = code + hqTag;
 
-            if (_cardTemplateCache[code]) {
-                return _cardTemplateCache[code].cloneNode(true);
+            if (_cardTemplateCache[cacheKey]) {
+                return _cardTemplateCache[cacheKey].cloneNode(true);
             }
 
             const template = document.createElement('div');
@@ -185,13 +190,13 @@ window.CabinetStage = (function () {
 
             if (code === 'BACK') {
                 // Use the bside.png asset
-                template.innerHTML = `<img src="/assets/images/cards/bside.png" class="card-back-pattern" style="width:100%; height:100%; object-fit:contain; display:block;" />`;
+                template.innerHTML = `<img src="${window.Lucky5HQ.cardAssetUrl('cards/bside.png')}" class="card-back-pattern" style="width:100%; height:100%; object-fit:contain; display:block;" />`;
             } else {
-                template.innerHTML = `<img src="/assets/images/cards/${code}.png" class="card-front" style="width:100%; height:100%; object-fit:contain; display:block;" />`;
+                template.innerHTML = `<img src="${window.Lucky5HQ.cardAssetUrl(`cards/${code}.png`)}" class="card-front" style="width:100%; height:100%; object-fit:contain; display:block;" />`;
             }
 
-            _cardTemplateCache[code] = template.firstElementChild;
-            return _cardTemplateCache[code].cloneNode(true);
+            _cardTemplateCache[cacheKey] = template.firstElementChild;
+            return _cardTemplateCache[cacheKey].cloneNode(true);
         }
 
     function _precacheAllCards() {
@@ -302,16 +307,16 @@ window.CabinetStage = (function () {
     // _setButtonBackground and _buttonAsset removed to allow pure CSS buttons
 
     function _stopShuffle() {
-        const previousToken = _activeShuffleToken;
-        _activeShuffleToken = null;
-        document.querySelectorAll('.du-card-slot.du-shuffling').forEach(slotEl => {
-            slotEl.classList.remove('du-shuffling');
-        });
-        // Unregister the VSYNC-locked tick handler so the reel stops immediately
-        // and cannot fire after the token is nulled (prevents reveal stutter).
-        if (previousToken && typeof previousToken._handler === 'function') {
-            window.CabinetClock.unregisterHandler(previousToken._handler);
-        }
+        if (!_activeShuffle) return;
+        _activeShuffle.stop();
+        _activeShuffle.slot.classList.remove('du-shuffling');
+        _activeShuffle = null;
+    }
+
+    function pauseDoubleUpShuffle() {
+        const active = _activeShuffle;
+        _stopShuffle();
+        if (active) _applyCardFace(active.slot, active.frame, null, { requireFace: false });
     }
 
     function _ensureMainSlots() {
@@ -383,7 +388,7 @@ window.CabinetStage = (function () {
 
             slotEl.classList.remove('du-trail-card', 'du-shuffling', 'du-chall-in', 'du-challenger-card', 'lucky5-active');
             _setFaceDiagnostic(slotEl, false, '');
-            frame.classList.remove('dealer-card', 'lucky5-glow', 'du-flip-in', 'du-flip-out');
+            frame.classList.remove('dealer-card', 'lucky5-glow');
             label.textContent = '';
             img.innerHTML = _renderDomCard(null);
         }
@@ -482,8 +487,6 @@ window.CabinetStage = (function () {
 
             if (!slotEl || !frame || !label || !img) continue;
 
-            frame.classList.remove('du-flip-in', 'du-flip-out');
-
             if (card) {
                 _applyCardFace(slotEl, img, card, { requireFace: true });
             } else {
@@ -539,53 +542,12 @@ window.CabinetStage = (function () {
         }
 
         slotEl.classList.add('du-shuffling');
-
-        // VSYNC-locked reel cadence: one flip cycle = flip-out → swap face → flip-in.
-        // The cycle length is derived from shuffleFrameMs (30ms → ~2 ticks @ 60Hz),
-        // split into fixed half-cycle phases so the transition is stutter-free and
-        // stops cleanly on the server-provided result (no nested delayTicks).
-        const frameMs = Number(_config.shuffleFrameMs) || 30;
-        const cycleTicks = Math.max(2, window.CabinetClock.msToTicks(frameMs));
-        const outPhaseTicks = Math.max(1, Math.round(cycleTicks * 0.45));
-        const inPhaseTicks = Math.max(1, cycleTicks - outPhaseTicks);
-        const frameEl = _duFrame(slotEl);
         let lastCode = '';
-        let phaseTicks = 0;
-        let phase = 'in'; // start in the "face visible" phase so the first swap is clean
-
-        const currentShuffleToken = {};
-        _activeShuffleToken = currentShuffleToken;
-
-        const shuffleTickHandler = function () {
-            if (_activeShuffleToken !== currentShuffleToken) return;
-
-            phaseTicks++;
-            if (phase === 'in') {
-                if (phaseTicks >= inPhaseTicks) {
-                    phaseTicks = 0;
-                    phase = 'out';
-                    if (frameEl) {
-                        frameEl.classList.remove('du-flip-in');
-                        frameEl.classList.add('du-flip-out');
-                    }
-                }
-            } else {
-                if (phaseTicks >= outPhaseTicks) {
-                    phaseTicks = 0;
-                    phase = 'in';
-                    lastCode = _pickShuffleCode(codes, lastCode);
-                    img.innerHTML = _renderDomCard(_asCard(lastCode));
-                    if (frameEl) {
-                        frameEl.classList.remove('du-flip-out');
-                        frameEl.classList.add('du-flip-in');
-                    }
-                }
-            }
-        };
-
-        window.CabinetClock.registerHandler(shuffleTickHandler);
-        // Store the handler so _stopShuffle can unregister it cleanly.
-        currentShuffleToken._handler = shuffleTickHandler;
+        const stop = window.CabinetPace.shuffleCard(img, () => {
+            lastCode = _pickShuffleCode(codes, lastCode);
+            _applyCardFace(slotEl, img, lastCode, { requireFace: false });
+        }, _config.shuffleCycleTicks, _config.shuffleFlipTicks);
+        _activeShuffle = { slot: slotEl, frame: img, stop };
     }
 
     function configure(overrides) {
@@ -603,9 +565,15 @@ window.CabinetStage = (function () {
             drawOutFrames: _config.drawOutFrames,
             drawDurationFrames: _config.drawDurationFrames,
             drawRevealStartFrames: _config.drawRevealStartFrames,
-            shuffleFrameMs: _config.shuffleFrameMs,
+            shuffleCycleTicks: _config.shuffleCycleTicks,
+            shuffleFlipTicks: _config.shuffleFlipTicks,
             lucky5ActiveMs: _config.lucky5ActiveMs
         };
+    }
+
+    function animateCardReveal(slot, className, settleTicks) {
+        slot.style.setProperty('--cabinet-card-settle', `${settleTicks * 1000 / 60}ms`);
+        slot.classList.add(className);
     }
 
     function renderHand(cardArray, heldIndexes) {
@@ -670,6 +638,7 @@ window.CabinetStage = (function () {
             const cards = Array.isArray(cardArray) ? cardArray.map(_asCard) : [];
             const baseFrames = Math.max(0, Number(_config.dealBaseFrames) || 5);
             const staggerFrames = Math.max(1, Number(_config.staggerFrames) || 12);
+            const settleTicks = Math.round(Number(_config.dealDurationFrames) || 11);
 
             const dealToken = {};
             _activeDealToken = dealToken;
@@ -721,14 +690,11 @@ window.CabinetStage = (function () {
                     slotEl.classList.remove('card-pre-deal');
                     slotEl.classList.remove('card-draw-thump');
                     void slotEl.offsetWidth; // force reflow for fresh animation
-                    slotEl.classList.add('card-deal-thump');
+                    animateCardReveal(slotEl, 'card-deal-thump', settleTicks);
 
                     completedCount++;
                     if (completedCount === cards.length && onComplete) {
-                        window.CabinetClock.delayTicks(
-                            Math.round((Number(_config.dealDurationFrames) || 11)),
-                            onComplete
-                        );
+                        window.CabinetClock.delayTicks(settleTicks, onComplete);
                     }
                 });
             });
@@ -784,6 +750,7 @@ window.CabinetStage = (function () {
 
         let completedCount = 0;
         let unheldSeqIndex = 0;
+        const settleTicks = Math.round(Number(_config.drawDurationFrames) || 11);
         cards.forEach((card, i) => {
             if (_activeDrawToken !== drawToken) return;
             if (held.has(i)) return; // Already handled — held cards stay put
@@ -813,14 +780,11 @@ window.CabinetStage = (function () {
                 slotEl.classList.remove('card-pre-draw');
                 slotEl.classList.remove('card-deal-thump');
                 void slotEl.offsetWidth;
-                slotEl.classList.add('card-draw-thump');
+                animateCardReveal(slotEl, 'card-draw-thump', settleTicks);
 
                 completedCount++;
                 if (completedCount === pending && onComplete) {
-                    window.CabinetClock.delayTicks(
-                        Math.round((Number(_config.drawDurationFrames) || 11)),
-                        onComplete
-                    );
+                    window.CabinetClock.delayTicks(settleTicks, onComplete);
                 }
             });
         });
@@ -833,7 +797,7 @@ window.CabinetStage = (function () {
         const btn = _holdBtn(slotIndex);
         if (btn) {
             btn.classList.toggle('active', isHeld);
-            btn.setAttribute('aria-label', isHeld ? 'HOLD ON' : 'HOLD OFF');
+            if (!btn.classList.contains('fh-target')) btn.setAttribute('aria-pressed', String(isHeld));
             btn.title = isHeld ? 'HOLD' : '';
         }
     }
@@ -885,7 +849,7 @@ window.CabinetStage = (function () {
 
         const revealSlot = _duSlot(view.revealIndex);
         if (revealSlot) {
-            revealSlot.classList.add('du-chall-in');
+            animateCardReveal(revealSlot, 'du-chall-in', _config.dealDurationFrames);
         }
 
         if (challenger && challenger.code === '5S') {
@@ -910,17 +874,12 @@ window.CabinetStage = (function () {
     }
 
     function showLucky5Active() {
-        const banner = document.getElementById('lucky5-banner');
         const flash = document.getElementById('lucky5-flash');
         const currentToken = {};
         _lucky5Token = currentToken;
 
         const durationFrames = Math.max(12, Math.round((Number(_config.lucky5ActiveMs) || 1000) / (1000/60)));
         
-        if (banner) {
-            banner.classList.add('active');
-        }
-
         if (flash) {
             void flash.offsetWidth;
             flash.classList.add('active');
@@ -932,10 +891,6 @@ window.CabinetStage = (function () {
 
         window.CabinetClock.delayTicks(durationFrames, () => {
             if (_lucky5Token !== currentToken) return;
-
-            if (banner) {
-                banner.classList.remove('active');
-            }
 
             if (flash) {
                 flash.classList.remove('active');
@@ -955,11 +910,13 @@ window.CabinetStage = (function () {
         initCardSlots,
         renderHand,
         dealCards,
+        cancelDeal: () => { _activeDealToken = null; },
         drawCards,
         setHold,
         clearAllHolds,
         initButtonAssets,
         enterDoubleUp,
+        pauseDoubleUpShuffle,
         updateDoubleUpTrail,
         shuffleChallenger,
         exitDoubleUp,

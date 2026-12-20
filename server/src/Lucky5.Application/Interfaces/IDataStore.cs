@@ -7,6 +7,26 @@ namespace Lucky5.Application.Interfaces;
 
 public interface IDataStore
 {
+    Task<T> ExecuteAtomicallyAsync<T>(Func<Task<T>> operation, CancellationToken cancellationToken)
+        => operation();
+
+    bool IsConcurrentWrite(Exception error) => false;
+
+    bool UsesDurableSeats => false;
+    Task<MachineSeatLease?> GetSeatAsync(int machineId) => Task.FromResult<MachineSeatLease?>(null);
+    Task<IReadOnlyList<MachineSeatLease>> ListExpiredSeatsAsync(DateTime now)
+        => Task.FromResult<IReadOnlyList<MachineSeatLease>>([]);
+    Task AddSeatAsync(MachineSeatLease lease) => throw new NotSupportedException();
+    Task UpdateSeatAsync(MachineSeatLease lease) => throw new NotSupportedException();
+    Task RemoveSeatAsync(MachineSeatLease lease) => throw new NotSupportedException();
+
+    Task<IReadOnlyList<User>> ListUsersAsync() => throw new NotSupportedException();
+    Task<IReadOnlyList<GameRound>> ListRoundsAsync(Guid? userId = null)
+        => throw new NotSupportedException();
+    Task AppendAuditAsync(AdminAuditRecord record) => throw new NotSupportedException();
+    Task<IReadOnlyList<AdminAuditRecord>> ListAuditAsync(int take, AdminAuditQuery filter)
+        => throw new NotSupportedException();
+
     Task<User?> GetUserByUsernameAsync(string username);
     Task<User?> GetUserByIdAsync(Guid userId);
     Task UpdateUserAsync(User user);
@@ -16,6 +36,19 @@ public interface IDataStore
     Task CreateProfileAsync(MemberProfile profile);
     Task<IReadOnlyList<WalletLedgerEntry>> GetWalletLedgerEntriesAsync(Guid userId);
 
+    Task<IReadOnlyList<OperatorCreditReceipt>> ListOperatorCreditsAsync(int agentId, int limit, OperatorCreditQuery filter)
+        => throw new NotSupportedException();
+    Task<OperatorPoolReconciliation> ReconcileOperatorPoolAsync(int agentId, DateTime from, DateTime until)
+        => throw new NotSupportedException();
+    Task<OperatorCreditReceipt?> FindOperatorCreditAsync(Guid actorId, Guid requestId)
+        => throw new NotSupportedException();
+    Task<bool> IsOperatorCreditReversedAsync(Guid actorId, Guid requestId)
+        => throw new NotSupportedException();
+    Task AddOperatorCreditAsync(OperatorCreditReceipt receipt)
+        => throw new NotSupportedException();
+
+    Task<IReadOnlyList<MemberProfile>> GetProfilesByAgentAsync(int agentId)
+        => throw new NotSupportedException();
     Task<List<Agent>> GetAgentsAsync();
     Task<Agent?> GetAgentByIdAsync(int agentId);
         Task<Agent?> GetAgentByCodeAsync(string code);
@@ -60,6 +93,9 @@ public interface IDataStore
     Task<CabinetStateCursor> GetOrInitializeCabinetStateCursorAsync(Guid userId, int machineId);
     Task<CabinetStateCursor> AdvanceCabinetStateCursorAsync(Guid userId, int machineId);
     Task SaveCabinetEventRecordAsync(CabinetEventRecord record);
+    Task<IReadOnlyList<CabinetEventRecord>> GetPendingCabinetEventsAsync(int limit)
+        => Task.FromResult<IReadOnlyList<CabinetEventRecord>>([]);
+    Task MarkCabinetEventPublishedAsync(Guid eventId, DateTime publishedUtc) => Task.CompletedTask;
     Task<IReadOnlyList<CabinetEventRecord>> GetCabinetEventRecordsAfterAsync(Guid userId, int machineId, long sequenceNumber, int maxCount);
 
     // Token revocation

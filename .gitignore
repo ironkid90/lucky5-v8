@@ -11,6 +11,13 @@ Thumbs.db
 .vs/
 .adal/
 .agents/
+!/.agents/
+/.agents/*
+!/.agents/skills/
+/.agents/skills/**/*
+!/.agents/skills/*/
+!/.agents/skills/*/SKILL.md
+!/.agents/skills/dotnet-webapi/LICENSE
 .augment/
 .azure/
 .bob/
@@ -115,9 +122,11 @@ __json_test.txt
 .fake
 AGENTS.md)
 CLAUDE.md
+!/CLAUDE.md
 .replit
 replit.md
 copilot-instructions.md
+!/.github/copilot-instructions.md
 ${SQLITE_DB_PATH}
 $APPDATA/
 %USERPROFILE%/

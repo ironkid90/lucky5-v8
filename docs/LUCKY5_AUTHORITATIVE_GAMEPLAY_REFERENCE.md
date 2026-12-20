@@ -248,7 +248,7 @@ Earlier docs and DTOs treated the double-up as: *one dealer card, player picks B
 
 - `BIG` / `SMALL` — guess for the next card.
 - `TAKE SCORE` — bank the current double-up amount + any paytable bonuses earned so far; return to idle.
-- `TAKE HALF` — partial cashout (rules-dependent).
+- `TAKE HALF` — once per double-up step while more than one credit is pending. It credits half rounded down and keeps the remainder pending. The pre-board win and opening step share the same allowance. Only a successful guess that advances to a playable step restores it.
 - `MENU` — open menu overlay (does not abandon the round).
 
 ### 6.4 The "5 ♠ NEVER LOSE WHEN BUYING" rule
@@ -327,7 +327,7 @@ The defining feel of the double-up:
 
 | Step                             | Time              | Animation                                                                 |
 | -------------------------------- | ----------------- | ------------------------------------------------------------------------- |
-| Card cycle                       | t=0 → indefinite | Slot 2 (or next empty slot) cycles random card faces every 60 ms          |
+| Card cycle                       | t=0 → indefinite | Slot 2 or the next empty slot cycles faces every eight 60 Hz ticks (about 133 ms)          |
 | Player presses `BIG`/`SMALL` | t=X               | Snap to current card frame + 1 (deterministic from server seed `Noise`) |
 | Reveal                           | t=X → X+150      | Brief flash/glow on the locked card                                       |
 | Resolve                          | t=X+150 → X+400  | Win: cyan glow + chime. Lose: red flash + buzzer. SafeFail: yellow flash. |

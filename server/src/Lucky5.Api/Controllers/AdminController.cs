@@ -12,7 +12,9 @@ using Microsoft.AspNetCore.Mvc;
 public sealed class AdminController(
     IAdminService adminService,
     IAdminAuditService auditService,
-    ICabinetDeviceAuthService cabinetDeviceAuthService) : ControllerBase
+    ICabinetDeviceAuthService cabinetDeviceAuthService,
+    Lucky5.Application.Interfaces.IDataStore store,
+    Lucky5.Infrastructure.Services.OperatorCreditService operatorCredits) : ControllerBase
 {
     [HttpGet("dashboard")]
     public async Task<ActionResult<ApiResponse<AdminDashboardDto>>> GetDashboard(CancellationToken cancellationToken)
@@ -23,11 +25,30 @@ public sealed class AdminController(
     }
 
     [HttpGet("audit")]
-    public async Task<ActionResult<ApiResponse<IReadOnlyList<AdminAuditEntryDto>>>> ListAudit([FromQuery] int take, CancellationToken cancellationToken)
+    public async Task<ActionResult<ApiResponse<IReadOnlyList<AdminAuditEntryDto>>>> ListAudit(
+        [FromQuery] AdminAuditQuery filter, [FromQuery] int take, CancellationToken cancellationToken)
     {
         HttpContext.RequireAdminRole();
-        var records = await auditService.ListRecentAsync(take <= 0 ? 100 : take, cancellationToken);
+        var records = await auditService.ListRecentAsync(take <= 0 ? 100 : take, cancellationToken, filter);
         return Ok(ApiResponse<IReadOnlyList<AdminAuditEntryDto>>.Ok(records, traceId: HttpContext.TraceIdentifier));
+    }
+
+    [HttpGet("audit.csv")]
+    public async Task<IActionResult> ExportAudit([FromQuery] AdminAuditQuery filter, CancellationToken ct)
+    {
+        HttpContext.RequireAdminRole();
+        var records = await auditService.ListRecentAsync(500, ct, filter);
+        if (records.Count == 500)
+            Response.Headers["X-Next-Audit-Before-Sequence"] = records[^1].SequenceNumber.ToString();
+        var csv = new System.Text.StringBuilder("sequence,created_utc,actor,role,action,target_type,target,machine,outcome,reason\r\n");
+        foreach (var row in records)
+        {
+            csv.AppendJoin(',', row.SequenceNumber.ToString(), row.CreatedUtc.ToString("O"), row.ActorUserId.ToString("D"),
+                CsvCell.Quote(row.ActorRole), CsvCell.Quote(row.Action), CsvCell.Quote(row.TargetType), CsvCell.Quote(row.TargetId),
+                row.MachineId?.ToString() ?? "", CsvCell.Quote(row.Outcome), CsvCell.Quote(row.Reason));
+            csv.Append("\r\n");
+        }
+        return File(System.Text.Encoding.UTF8.GetBytes(csv.ToString()), "text/csv; charset=utf-8", "lucky5-audit.csv");
     }
 
     [HttpGet("users")]
@@ -70,16 +91,27 @@ public sealed class AdminController(
         if (string.IsNullOrWhiteSpace(request.Username) || string.IsNullOrWhiteSpace(request.Password))
             return BadRequest(ApiResponse<AdminUserDto>.Fail("Username and Password are required", traceId: HttpContext.TraceIdentifier));
 
-        var user = await adminService.CreateUserAsync(adminId, request, cancellationToken);
-        await auditService.AppendAsync(new AdminAuditWriteDto(
-            adminId,
-            "admin",
-            "user.create",
-            "user",
-            user.UserId.ToString("N"),
-            Outcome: "succeeded",
-            Reason: $"Created user {user.Username} with role {user.Role}",
-            Metadata: new Dictionary<string, string> { { "username", user.Username }, { "role", user.Role } }), cancellationToken);
+        var user = await store.ExecuteAtomicallyAsync(async () =>
+        {
+            var changed = await adminService.CreateUserAsync(adminId, request, cancellationToken);
+            await auditService.AppendAsync(new AdminAuditWriteDto(
+                adminId,
+                "admin",
+                "user.create",
+                "user",
+                changed.UserId.ToString("N"),
+                Outcome: "succeeded",
+                Reason: $"Created user {changed.Username} with role {changed.Role}",
+                Metadata: new Dictionary<string, string> { { "username", changed.Username }, { "role", changed.Role } }), cancellationToken);
+            if (changed.AgentId is int agentId)
+                await auditService.AppendAsync(new AdminAuditWriteDto(adminId, "admin", "user.assign_agent", "user",
+                    changed.UserId.ToString("D"), Metadata: new Dictionary<string, string>
+                    {
+                        ["previousAgentId"] = "",
+                        ["agentId"] = agentId.ToString()
+                    }), cancellationToken);
+            return changed;
+        }, cancellationToken);
 
         return Ok(ApiResponse<AdminUserDto>.Ok(user, traceId: HttpContext.TraceIdentifier));
     }
@@ -93,16 +125,20 @@ public sealed class AdminController(
         if (string.IsNullOrWhiteSpace(request.Role))
             return BadRequest(ApiResponse<AdminUserDto>.Fail("Role is required", traceId: HttpContext.TraceIdentifier));
 
-        var user = await adminService.SetUserRoleAsync(adminId, userId, request.Role, cancellationToken);
-        await auditService.AppendAsync(new AdminAuditWriteDto(
-            adminId,
-            "admin",
-            "user.set_role",
-            "user",
-            userId.ToString("N"),
-            Outcome: "succeeded",
-            Reason: $"Set user role to {request.Role}",
-            Metadata: new Dictionary<string, string> { { "role", request.Role } }), cancellationToken);
+        var user = await store.ExecuteAtomicallyAsync(async () =>
+        {
+            var changed = await adminService.SetUserRoleAsync(adminId, userId, request.Role, cancellationToken);
+            await auditService.AppendAsync(new AdminAuditWriteDto(
+                adminId,
+                "admin",
+                "user.set_role",
+                "user",
+                userId.ToString("N"),
+                Outcome: "succeeded",
+                Reason: $"Set user role to {request.Role}",
+                Metadata: new Dictionary<string, string> { { "role", request.Role } }), cancellationToken);
+            return changed;
+        }, cancellationToken);
 
         return Ok(ApiResponse<AdminUserDto>.Ok(user, traceId: HttpContext.TraceIdentifier));
     }
@@ -117,17 +153,22 @@ public sealed class AdminController(
         if (request.UserIds == null || request.UserIds.Count == 0)
             return BadRequest(ApiResponse<int>.Fail("UserIds array cannot be empty", traceId: HttpContext.TraceIdentifier));
 
-        var userDto = await adminService.BulkAssignAgentAsync(adminId, new Application.Requests.BulkAssignAgentRequest(request.UserIds, request.AgentId ?? 0), cancellationToken);
-        var count = request.UserIds.Count;
-        await auditService.AppendAsync(new AdminAuditWriteDto(
-            adminId,
-            "admin",
-            "user.assign_agent",
-            "agent",
-            request.AgentId?.ToString() ?? "unassigned",
-            Outcome: "succeeded",
-            Reason: $"Assigned agent {request.AgentId} to {count} users",
-            Metadata: new Dictionary<string, string> { { "count", count.ToString() } }), cancellationToken);
+        var targets = request.UserIds.Distinct().ToArray();
+        var count = await store.ExecuteAtomicallyAsync(async () =>
+        {
+            var previous = new Dictionary<Guid, int?>();
+            foreach (var target in targets)
+                previous[target] = (await store.GetUserByIdAsync(target))?.AgentId;
+            await adminService.BulkAssignAgentAsync(adminId, new Application.Requests.BulkAssignAgentRequest(targets, request.AgentId), cancellationToken);
+            foreach (var target in targets)
+                await auditService.AppendAsync(new AdminAuditWriteDto(adminId, "admin", "user.assign_agent", "user", target.ToString("D"),
+                    Metadata: new Dictionary<string, string>
+                    {
+                        ["previousAgentId"] = previous[target]?.ToString() ?? "",
+                        ["agentId"] = request.AgentId?.ToString() ?? ""
+                    }), cancellationToken);
+            return targets.Length;
+        }, cancellationToken);
 
         return Ok(ApiResponse<int>.Ok(count, traceId: HttpContext.TraceIdentifier));
     }
@@ -144,21 +185,74 @@ public sealed class AdminController(
     public async Task<ActionResult<ApiResponse<WalletLedgerEntryDto>>> Credit([FromBody] AdminCreditRequest request, CancellationToken cancellationToken)
     {
         var adminId = HttpContext.RequireAdminRole();
-        var row = await adminService.AdminCreditAsync(adminId, request, cancellationToken);
-        await auditService.AppendAsync(new AdminAuditWriteDto(
-            adminId,
-            "admin",
-            request.Amount > 0 ? "user.credit" : "user.debit",
-            "user",
-            request.TargetUserId.ToString("N"),
-            Outcome: "succeeded",
-            Reason: request.Reason,
-            Metadata: new Dictionary<string, string>
+        var receipt = await operatorCredits.AdjustWalletAsync(adminId, request.TargetUserId,
+            request.RequestId ?? Guid.NewGuid(), request.Amount, request.Reason, cancellationToken);
+        var dto = new WalletLedgerEntryDto(receipt.RequestId, receipt.WalletDelta, receipt.WalletBalance!.Value,
+            "OperatorAdjustment", receipt.RequestId.ToString("N"), receipt.CreatedUtc);
+        return Ok(ApiResponse<WalletLedgerEntryDto>.Ok(dto, traceId: HttpContext.TraceIdentifier));
+    }
+
+    [HttpPut("users/{userId:guid}")]
+    public async Task<ActionResult<ApiResponse<AdminUserDto>>> UpdateUser(Guid userId,
+        [FromBody] AdminUpdateUserRequest request, CancellationToken ct)
+    {
+        var actor = HttpContext.RequireAdminRole();
+        var changed = await store.ExecuteAtomicallyAsync(async () =>
+        {
+            var user = await adminService.UpdateUserAsync(actor, request with { UserId = userId }, ct);
+            await auditService.AppendAsync(new AdminAuditWriteDto(actor, "admin", "user.update", "user", userId.ToString("D")), ct);
+            return user;
+        }, ct);
+        return Ok(ApiResponse<AdminUserDto>.Ok(changed, traceId: HttpContext.TraceIdentifier));
+    }
+
+    [HttpPost("users/{userId:guid}/status")]
+    public async Task<ActionResult<ApiResponse<AdminUserDto>>> SetAccountStatus(Guid userId,
+        [FromBody] ChangeAccountStatusRequest request, CancellationToken ct)
+    {
+        var actor = HttpContext.RequireAdminRole();
+        if (actor == userId || string.IsNullOrWhiteSpace(request.Reason))
+            throw new InvalidOperationException("Choose another account and provide a reason");
+        var updated = await store.ExecuteAtomicallyAsync(async () =>
+        {
+            var account = await store.GetUserByIdAsync(userId) ?? throw new KeyNotFoundException("User not found");
+            account.IsActive = request.IsActive;
+            await store.UpdateUserAsync(account);
+            var agent = await store.GetAgentByUserIdAsync(userId);
+            if (agent is not null)
             {
-                ["amount"] = request.Amount.ToString("0.##"),
-                ["ledger_entry_id"] = row.Id.ToString("N")
-            }), cancellationToken);
-        return Ok(ApiResponse<WalletLedgerEntryDto>.Ok(row, traceId: HttpContext.TraceIdentifier));
+                agent.IsActive = request.IsActive;
+                await store.UpdateAgentAsync(agent);
+            }
+            await auditService.AppendAsync(new AdminAuditWriteDto(actor, "admin",
+                request.IsActive ? "user.activate" : "user.suspend", "user", userId.ToString("D"), Reason: request.Reason), ct);
+            return await adminService.GetUserAsync(userId, ct);
+        }, ct);
+        return Ok(ApiResponse<AdminUserDto>.Ok(updated, traceId: HttpContext.TraceIdentifier));
+    }
+
+    public sealed record ChangeAccountStatusRequest(bool IsActive, string Reason);
+
+    [HttpGet("rounds/{roundId:guid}/replay")]
+    public async Task<ActionResult<ApiResponse<object>>> ReplayCompletedRound(Guid roundId, CancellationToken ct)
+    {
+        var actor = HttpContext.RequireAdminRole();
+        var round = await store.GetRoundAsync(roundId) ?? throw new KeyNotFoundException("Round not found");
+        if (!round.IsCompleted || round.OutstandingAward > 0 || round.CleanRoomState is not { } state)
+            throw new InvalidOperationException("Only completed, settled hands can be replayed");
+        var initial = Lucky5.Domain.Game.CleanRoom.FiveCardDrawState.Create(state.SeedToken, state.Deck,
+            Lucky5.Domain.Game.CleanRoom.FiveCardDrawEngine.ParseCards(round.InitialCards.Select(card => card.Code)));
+        var held = Lucky5.Domain.Game.CleanRoom.FiveCardDrawEngine.Reduce(initial,
+            new Lucky5.Domain.Game.CleanRoom.RoundAction(Lucky5.Domain.Game.CleanRoom.RoundActionKind.SetHoldMask, HoldMask: state.Held));
+        var replayed = Lucky5.Domain.Game.CleanRoom.FiveCardDrawEngine.Reduce(held,
+            new Lucky5.Domain.Game.CleanRoom.RoundAction(Lucky5.Domain.Game.CleanRoom.RoundActionKind.Draw));
+        await auditService.AppendAsync(new AdminAuditWriteDto(actor, "admin", "round.replay", "round", roundId.ToString("D")), ct);
+        return Ok(ApiResponse<object>.Ok(new
+        {
+            round.RoundId, round.MachineId, round.RulesVersion, round.BetAmount,
+            round.OriginalWinAmount, round.SettledAmount, round.JackpotWinAmount, round.InitialCards, round.FinalCards,
+            Matches = replayed.Hand.Select(card => card.ToLegacyPokerCard().Code).SequenceEqual(round.FinalCards.Select(card => card.Code))
+        }, traceId: HttpContext.TraceIdentifier));
     }
 
     [HttpGet("cabinet-devices")]
@@ -282,18 +376,10 @@ public sealed class AdminController(
     public async Task<ActionResult<ApiResponse<WalletLedgerEntryDto>>> RechargeBonus([FromBody] RechargeBonusRequest request, CancellationToken cancellationToken)
     {
         var adminId = HttpContext.RequireAdminRole();
-        var row = await adminService.RechargeBonusAsync(request.UserId, request.RechargeAmount, cancellationToken);
-        await auditService.AppendAsync(new AdminAuditWriteDto(
-            adminId,
-            "admin",
-            "user.recharge_bonus",
-            "user",
-            request.UserId.ToString("N"),
-            Metadata: new Dictionary<string, string>
-            {
-                ["recharge_amount"] = request.RechargeAmount.ToString("0.##"),
-                ["ledger_entry_id"] = row.Id.ToString("N")
-            }), cancellationToken);
+        var receipt = await operatorCredits.RechargeAsync(adminId, request.UserId, request.RequestId,
+            request.RechargeAmount, request.Reason, cancellationToken);
+        var row = new WalletLedgerEntryDto(receipt.RequestId, receipt.WalletDelta, receipt.WalletBalance!.Value,
+            "OperatorRecharge", receipt.RequestId.ToString("N"), receipt.CreatedUtc);
         return Ok(ApiResponse<WalletLedgerEntryDto>.Ok(row, traceId: HttpContext.TraceIdentifier));
     }
 }

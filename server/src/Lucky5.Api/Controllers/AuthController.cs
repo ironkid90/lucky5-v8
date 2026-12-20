@@ -25,6 +25,12 @@ public sealed class AuthController(IAuthService authService, IHostEnvironment en
     // [EnableRateLimiting("auth-strict")]
     public async Task<ActionResult<ApiResponse<object>>> Signup([FromBody] SignupRequest request, CancellationToken cancellationToken)
     {
+        if (Lucky5.Infrastructure.Services.HostedQaConfiguration.IsEnabled(configuration))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden,
+                ApiResponse<object>.Fail("Registration is closed on this test service.", traceId: HttpContext.TraceIdentifier));
+        }
+
         var (profile, challenge) = await authService.SignupAsync(request, cancellationToken);
         return Ok(ApiResponse<object>.Ok(
             new

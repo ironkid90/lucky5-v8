@@ -22,7 +22,7 @@
         },
         canDeal(state) {
             return state.machine.gameState === 'idle'
-                && Boolean(state.machine.reservationId) && state.machine.reservedStake > 0
+                && ((Boolean(state.machine.reservationId) && state.machine.reservedStake > 0) || state.machine.repeatStake > 0)
                 && !state.machine.commandBusy && !state.presentation.locked;
         },
         canDraw(state) {

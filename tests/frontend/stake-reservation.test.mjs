@@ -10,21 +10,24 @@ function declaration(name) {
     assert.ok(start >= 0, name);
     return source.slice(start, source.indexOf('\n}', start) + 2);
 }
-function snapshot(version, reserved = 100, phase = 'idle') {
+function snapshot(version, reserved = 100, phase = 'idle', lastPlayedStake = 0, repeatStake = 0) {
     return { state_version: version, sequence_number: version, game_state: phase,
         credits: { machine_credits: 200 - reserved, reserved_stake: reserved, reservation_id: reserved ? 'reservation-1' : null,
-            reservation_expires_utc: reserved ? '2030-01-01T00:00:00Z' : null, stake: 100 },
-        session: {}, hand: { round_id: phase === 'hold' ? 'round-1' : null, cards: ['AS', 'KH', 'QC', 'JD', '9S'] } };
+            reservation_expires_utc: reserved ? '2030-01-01T00:00:00Z' : null, stake: 100,
+            last_played_stake: lastPlayedStake, repeat_stake: repeatStake },
+        session: { session_id: 'session-1' }, hand: { round_id: phase === 'hold' ? 'round-1' : null, cards: ['AS', 'KH', 'QC', 'JD', '9S'] } };
 }
 function runtime() {
     const storage = new Map();
     const c = { console, crypto: webcrypto, Date, setTimeout: cb => cb(),
         sessionStorage: { getItem: k => storage.get(k), setItem: (k,v) => storage.set(k,v), removeItem: k => storage.delete(k) },
-        currentUsername: 'player', machineId: 1, clientStateVersion: 0, clientSequenceNumber: 0, _lastAppliedStateVersion: 0,
-        _pendingCabinetCommand: null, _cabinetCommandBusy: false, _deferredCabinetSnapshot: null,
-        reservedStake: 0, reservationId: null, reservationExpiresUtc: null, currentBet: 0,
+        currentUsername: 'player', machineId: 1, clientStateVersion: 0, clientSequenceNumber: 0, cabinetSessionId: null, _lastAppliedStateVersion: 0,
+        _pendingCabinetCommand: null, _cabinetCommandBusy: false, _stageAnimations: 0, _dealPresentation: null, _deferredCabinetSnapshot: null,
+        holdInputRecovery: null, holdNeedsSnapshot: false, cabinetModalOpen: false, cabinetDeparturePending: false,
+        takeScoreAnimating: false, isSpectatorMode: false,
+        reservedStake: 0, reservationId: null, reservationExpiresUtc: null, currentBet: 0, lastPlayedStake: 0, repeatStake: 0,
         balance: 200, walletBalance: 0, gameState: 'idle', currentHandRank: null,
-        jackpotRankArmed: false, betRampRunning: false, betResetPending: false, _actionLock: false, jackpotDrainActive: false,
+        jackpotRankArmed: false, betRampRunning: false, _actionLock: false, jackpotDrainActive: false,
         machines: [{ id: 1, minBet: 100, maxBet: 200, betIncrement: 100 }], GAME_RULES: { betStep: 100 }, T: {},
         machineJoined: true, holdIndexes: new Set(), duDealerCard: null,
         $$: () => [], requests: [], _isPresentationBusy: () => false,
@@ -34,21 +37,21 @@ function runtime() {
         readCabinetField: (obj, ...keys) => keys.map(k => obj?.[k]).find(v => v !== undefined),
         showMessage: text => { c.message = text; },
         syncMachineCreditsFromResponse: v => { if (v.machineCredits !== undefined) c.balance = Number(v.machineCredits); },
-        buildRoundSnapshotFromCabinetSnapshot: s => s?.game_state === 'hold' ? { roundId: s.hand.round_id, cards: s.hand.cards } : null,
+        buildRoundSnapshotFromCabinetSnapshot: s => s?.game_state === 'hold' ? { roundId: s.hand.round_id, cards: s.hand.cards, heldIndexes: [] } : null,
         restoreRoundFromSnapshot: r => { c.roundId = r.roundId; c.gameState = 'hold'; },
         refreshIdleMachineState: () => { c.gameState = 'idle'; },
-        renderDealStage: (_cards, done) => done(),
-        apiCall: async (_method, path, command) => { c.requests.push({ path, command }); return { accepted: true, snapshot: snapshot(c.clientStateVersion + 1, command.command_type === 'reserve_stake' ? command.payload.bet_amount : 0, command.command_type === 'deal' ? 'hold' : 'idle') }; },
+        renderDealStage: (_cards, done) => { if (c.finishDealPresentation(c._dealPresentation)) done(); },
+        apiCall: async (_method, path, command) => { c.requests.push({ path, command }); return { accepted: true, snapshot: snapshot(c.clientStateVersion + 1, command.command_type === 'reserve_stake' ? command.payload.bet_amount : 0, ['deal', 'repeat_deal'].includes(command.command_type) ? 'hold' : 'idle') }; },
         fetchCabinetSnapshot: async () => c.latest || snapshot(c.clientStateVersion, c.reservedStake)
     };
     for (const n of ['setButtonStates', 'updateStakeDisplay', 'updatePaytable', 'updateLobbyBalance', 'syncMachineSessionState',
         'playPress', 'updateBonusHandText', '_flushDeferredServerSnapshot', 'updateBonusBar', 'updateIdleOverlayVisibility',
-        'updateWinIndicator', 'hideDuInfo', 'hideIdleTitle', 'resetDoubleUpPanelState', 'updateWinAmountDisplay', 'applyAutoHold', 'showIdleTitle']) c[n] = () => {};
+        'updateWinIndicator', 'hideDuInfo', 'hideIdleTitle', 'resetDoubleUpPanelState', 'updateWinAmountDisplay', 'applyHeldIndexes', 'showIdleTitle']) c[n] = () => {};
     c.window = c;
     vm.createContext(c);
-    vm.runInContext(['syncStakeReservation', 'pendingCommandStorageKey', 'savePendingCabinetCommand', 'submitCabinetCommand',
-        'recoverPendingCabinetCommand', 'applyCabinetSnapshot', 'receiveCabinetSnapshot', 'fetchAndRestoreFromSnapshot',
-        'cancelStakeReservation', 'doBet', 'doDeal', 'leaveMachine'].map(declaration).join('\n'), c);
+    vm.runInContext(['syncStakeReservation', 'pendingCommandStorageKey', 'readPendingCabinetCommand', 'savePendingCabinetCommand', 'submitCabinetCommand',
+        'recoverPendingCabinetCommand', 'applyCabinetSnapshot', 'receiveCabinetSnapshot', 'fetchAndRestoreFromSnapshot', 'applyFreshCabinetSnapshot',
+        'cabinetInputsLocked', 'needsHoldRecovery', 'cancelStakeReservation', 'doBet', 'finishDealPresentation', 'doDeal', 'leaveMachine'].map(declaration).join('\n'), c);
     return c;
 }
 test('BET reserves server credits before DEAL and mirrors the server reservation', async () => {
@@ -61,8 +64,13 @@ test('BET reserves server credits before DEAL and mirrors the server reservation
     assert.equal(c.currentBet, 100);
     assert.equal(c.reservationId, 'reservation-1');
     c.balance = 0; // Reserved money does not need to exist in available credits again.
+    c._stageAnimations = 1;
+    await c.doDeal();
+    assert.equal(c.requests.length, 1);
+    c._stageAnimations = 0;
     await c.doDeal();
     assert.equal(c.requests[1].command.command_type, 'deal');
+    assert.equal(c.requests[1].command.session_id, 'session-1');
     assert.equal(c.requests[1].command.payload.reservation_id, 'reservation-1');
     assert.equal(c.requests[1].command.payload.bet_amount, 100);
     assert.equal(c.gameState, 'hold');
@@ -130,4 +138,53 @@ test('leave releases reservation even when realtime is disconnected', async () =
     await c.leaveMachine(1);
     assert.equal(c.requests.at(-1).command.command_type, 'cancel_stake');
     assert.equal(c.reservationId, null);
+});
+
+test('global configuration never replaces machine-specific stake limits', () => {
+    assert.doesNotMatch(source, /SERVER_RULES\.(?:minStake|maxStake)/);
+});
+
+test('a dealt snapshot preserves absent and explicitly empty advice separately from saved holds', () => {
+    const c = runtime();
+    c.parseCabinetCard = code => ({ code });
+    c.normalizeCabinetHandRank = () => 'Nothing';
+    vm.runInContext(declaration('buildRoundSnapshotFromCabinetSnapshot'), c);
+    const dealt = snapshot(5, 0, 'hold');
+    dealt.hand.held_indexes = [2];
+    assert.equal(c.buildRoundSnapshotFromCabinetSnapshot(dealt).advisedHolds, undefined);
+    dealt.hand.advised_holds = [];
+    const explicitEmpty = c.buildRoundSnapshotFromCabinetSnapshot(dealt);
+    assert.deepEqual(Array.from(explicitEmpty.advisedHolds), []);
+    assert.deepEqual(Array.from(explicitEmpty.heldIndexes), [2]);
+    dealt.hand.advised_holds = [0, 1, 3, 4];
+    assert.deepEqual(Array.from(c.buildRoundSnapshotFromCabinetSnapshot(dealt).advisedHolds), [0, 1, 3, 4]);
+});
+
+test('idle keeps the last played stake and the next BET reserves the minimum', async () => {
+    const c = runtime();
+    c.receiveCabinetSnapshot(snapshot(5, 0, 'idle', 200));
+    assert.equal(c.currentBet, 200);
+    assert.equal(c.reservedStake, 0);
+    assert.equal(c.reservationId, null);
+    await c.doBet();
+    assert.equal(c.requests[0].command.payload.bet_amount, 100);
+    assert.equal(c.currentBet, 100);
+});
+
+test('idle DEAL repeats the confirmed stake without a reservation', async () => {
+    const c = runtime();
+    c.receiveCabinetSnapshot(snapshot(5, 0, 'idle', 200, 200));
+    await c.doDeal();
+    assert.equal(c.requests.length, 1);
+    assert.equal(c.requests[0].command.command_type, 'repeat_deal');
+    assert.equal(JSON.stringify(c.requests[0].command.payload), '{"bet_amount":200,"initialize_advised_holds":true}');
+    assert.equal(c.gameState, 'hold');
+});
+
+test('a displayed stake that cannot be repeated does not send DEAL', async () => {
+    const c = runtime();
+    c.receiveCabinetSnapshot(snapshot(5, 0, 'idle', 200));
+    await c.doDeal();
+    assert.equal(c.currentBet, 200);
+    assert.equal(c.requests.length, 0);
 });

@@ -4,6 +4,8 @@ Welcome, Agent! This document is the definitive, fully curated global onboarding
 
 Read this document carefully before writing any code or proposing modifications. It preserves the hard-won lessons from multiple generations of development.
 
+For current typography, control labels and the server-backed Lucky5 protection status, start with the [cabinet visual fidelity milestone](CABINET_VISUAL_FIDELITY.md). The [online verification guide](ONLINE_GAME_VERIFICATION.md) tracks the working player and operator paths and remaining release gates.
+
 ---
 
 ## 1. Project Overview & Core Philosophy

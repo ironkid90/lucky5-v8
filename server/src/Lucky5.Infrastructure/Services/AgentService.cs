@@ -1,159 +1,79 @@
 namespace Lucky5.Infrastructure.Services;
 
+using System.ComponentModel.DataAnnotations;
+using System.Security.Cryptography;
 using Lucky5.Application.Contracts;
 using Lucky5.Application.Dtos;
 using Lucky5.Application.Interfaces;
 using Lucky5.Domain.Entities;
-using System.Collections.Concurrent;
 
-public sealed class AgentService(IDataStore store, InMemoryDataStore inMemoryStore) : IAgentService
+public sealed class AgentService(IDataStore store) : IAgentService
 {
-    private static int _nextId = 1;
-    private static readonly ConcurrentDictionary<int, Agent> _agents = new();
-
     public async Task<IReadOnlyList<AgentDto>> GetAgentsAsync(CancellationToken cancellationToken)
+        => (await store.GetAgentsAsync()).OrderBy(agent => agent.Id).Select(ToDto).ToArray();
+
+    public Task<AgentDto> CreateAgentAsync(CreateAgentRequest request, CancellationToken cancellationToken)
     {
-        // Load from persistent store; fall back to in-memory cache
-        var persistentAgents = await store.GetAgentsAsync();
-        foreach (var agent in persistentAgents)
+        Validator.ValidateObject(request, new ValidationContext(request), validateAllProperties: true);
+        return store.ExecuteAtomicallyAsync(async () =>
         {
-            _agents[agent.Id] = agent;
-        }
-
-        IReadOnlyList<AgentDto> list = _agents.Values
-            .OrderBy(a => a.Id)
-            .Select(ToDto)
-            .ToArray();
-        return list;
-    }
-
-    public async Task<AgentDto> CreateAgentAsync(CreateAgentRequest request, CancellationToken cancellationToken)
-    {
-        if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Length < 3 || request.Name.Length > 50 || !System.Text.RegularExpressions.Regex.IsMatch(request.Name, @"^[a-zA-Z0-9\s._\-()]+$"))
-            throw new ArgumentException("Agent Name must be 3-50 characters and contain alphanumeric characters, spaces, or simple dashes/dots/underscores/parens.");
-
-        if (string.IsNullOrWhiteSpace(request.Code) || request.Code.Length < 2 || request.Code.Length > 10 || !System.Text.RegularExpressions.Regex.IsMatch(request.Code, @"^[a-zA-Z0-9]+$"))
-            throw new ArgumentException("Agent Code must be 2-10 alphanumeric characters.");
-
-        if (string.IsNullOrWhiteSpace(request.PhoneNumber) || !System.Text.RegularExpressions.Regex.IsMatch(request.PhoneNumber, @"^\+?[0-9\s\-()]{5,20}$"))
-            throw new ArgumentException("Phone Number has an invalid format (must be 5 to 20 digits with optional +/spaces/dashes/parens).");
-
-        // Check for duplicate code in persistent store
-        var existingAgent = await store.GetAgentByCodeAsync(request.Code);
-        if (existingAgent is not null)
-            throw new InvalidOperationException($"Agent code '{request.Code}' already exists");
-
-        if (_agents.Values.Any(a => a.Code.Equals(request.Code, StringComparison.OrdinalIgnoreCase)))
-            throw new InvalidOperationException($"Agent code '{request.Code}' already exists");
-
-        var id = Interlocked.Increment(ref _nextId);
-        var agent = new Agent
-        {
-            Id = id,
-            Name = request.Name,
-            Code = request.Code,
-            PhoneNumber = request.PhoneNumber,
-            CreditPool = 0,
-            IsActive = true
-        };
-
-        await store.CreateAgentAsync(agent);
-        _agents[id] = agent;
-
-        // Automatically create a linked User entity with role="agent" so agent can log in
-        var username = request.Code.ToLowerInvariant();
-        if (!inMemoryStore.Users.Values.Any(u => u.Username.Equals(username, StringComparison.OrdinalIgnoreCase)))
-        {
-            var user = new User
+            var username = request.Code.ToLowerInvariant();
+            if (await store.GetAgentByCodeAsync(username) is not null || await store.GetUserByUsernameAsync(username) is not null)
+                throw new InvalidOperationException("Agent code is already used");
+            var password = Convert.ToHexString(RandomNumberGenerator.GetBytes(18));
+            var login = new User
             {
-                Username = username,
-                PasswordHash = BCrypt.Net.BCrypt.HashPassword("Agent@12345"),
-                PhoneNumber = request.PhoneNumber,
-                Email = $"{username}@agent.lucky5.local",
-                FullName = request.Name,
-                Role = "agent",
-                AgentId = agent.Id,
-                IsOtpVerified = true
+                Username = username, PasswordHash = BCrypt.Net.BCrypt.HashPassword(password),
+                Role = "agent", IsOtpVerified = true, PhoneNumber = request.PhoneNumber,
+                Email = $"{username}@agent.lucky5.local", FullName = request.Name
             };
-            inMemoryStore.Users[user.Id] = user;
-            inMemoryStore.Profiles[user.Id] = user;
-            inMemoryStore.MemberProfiles[user.Id] = new MemberProfile
+            await store.CreateUserAsync(login);
+            var agent = new Agent
             {
-                UserId = user.Id,
-                Username = user.Username,
-                DisplayName = user.Username,
-                FullName = user.FullName,
-                Email = user.Email,
-                PhoneNumber = user.PhoneNumber,
-                WalletBalance = 0m,
-                Credit = 0m,
-                TotalWins = 0,
-                AgentId = agent.Id,
-                GeneratedID = user.GeneratedID,
-                LastSeenUtc = DateTime.UtcNow
+                UserId = login.Id, Code = username, Name = request.Name,
+                PhoneNumber = request.PhoneNumber, IsActive = true
             };
-        }
-
-        return ToDto(agent);
-    }
-
-    public async Task<AgentDto> LoadCreditAsync(int agentId, decimal amount, CancellationToken cancellationToken)
-    {
-        var agent = await store.GetAgentByIdAsync(agentId)
-            ?? throw new KeyNotFoundException($"Agent {agentId} not found");
-
-        if (amount <= 0 || amount > 10000000m)
-            throw new ArgumentException("Load credit amount must be between 0.01 and 10,000,000.");
-
-        agent.CreditPool += amount;
-        await store.UpdateAgentAsync(agent);
-        _agents[agentId] = agent;
-        return ToDto(agent);
-    }
-
-    public async Task AssignUserToAgentAsync(Guid userId, int agentId, CancellationToken cancellationToken)
-    {
-        if (userId == Guid.Empty)
-            throw new ArgumentException("User ID cannot be an empty GUID.");
-
-        var profile = await store.GetProfileAsync(userId)
-            ?? throw new KeyNotFoundException("User profile not found");
-
-        var agent = await store.GetAgentByIdAsync(agentId)
-            ?? throw new KeyNotFoundException($"Agent {agentId} not found");
-
-        profile.AgentId = agentId;
-        await store.UpdateProfileAsync(profile);
-    }
-
-    public Task<IReadOnlyList<AdminUserDto>> GetUsersByAgentAsync(int agentId, CancellationToken cancellationToken)
-    {
-        var users = inMemoryStore.Users.Values
-            .Where(u => u.AgentId == agentId)
-            .Select(u =>
+            await store.CreateAgentAsync(agent);
+            login.AgentId = agent.Id;
+            await store.UpdateUserAsync(login);
+            await store.CreateProfileAsync(new MemberProfile
             {
-                var profile = inMemoryStore.MemberProfiles.TryGetValue(u.Id, out var p) ? p : null;
-                var agent = u.AgentId.HasValue ? _agents.GetValueOrDefault(u.AgentId.Value) : null;
-                return new AdminUserDto(
-                    u.Id,
-                    u.Username,
-                    profile?.DisplayName ?? u.Username,
-                    u.PhoneNumber,
-                    profile?.WalletBalance ?? 0m,
-                    u.Role,
-                    u.CreatedUtc,
-                    profile?.LastSeenUtc ?? u.CreatedUtc,
-                    u.Email,
-                    u.FullName,
-                    u.AgentId,
-                    agent?.Name
-                );
-            })
-            .ToList();
-
-        return Task.FromResult<IReadOnlyList<AdminUserDto>>(users);
+                UserId = login.Id, Username = username, DisplayName = username, FullName = login.FullName,
+                Email = login.Email, PhoneNumber = login.PhoneNumber, AgentId = agent.Id, GeneratedID = login.GeneratedID
+            });
+            return ToDto(agent) with { InitialPassword = password };
+        }, cancellationToken);
     }
 
-    private static AgentDto ToDto(Agent a) =>
-        new(a.Id, a.Name, a.Code, a.PhoneNumber, a.IsActive, a.CreditPool, a.CreatedUtc);
+    public Task AssignUserToAgentAsync(Guid userId, int agentId, CancellationToken cancellationToken)
+        => store.ExecuteAtomicallyAsync(async () =>
+        {
+            var user = await store.GetUserByIdAsync(userId) ?? throw new KeyNotFoundException("Player not found");
+            if (!user.Role.Equals("player", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Only players can be assigned");
+            var profile = await store.GetProfileAsync(userId) ?? throw new KeyNotFoundException("Player profile not found");
+            if (await store.GetAgentByIdAsync(agentId) is not { IsActive: true })
+                throw new InvalidOperationException("Agent is missing or inactive");
+            user.AgentId = profile.AgentId = agentId;
+            await store.UpdateUserAsync(user);
+            await store.UpdateProfileAsync(profile);
+            return true;
+        }, cancellationToken);
+
+    public async Task<IReadOnlyList<AdminUserDto>> GetUsersByAgentAsync(int agentId, CancellationToken cancellationToken)
+    {
+        var agent = await store.GetAgentByIdAsync(agentId) ?? throw new KeyNotFoundException("Agent not found");
+        var result = new List<AdminUserDto>();
+        foreach (var profile in await store.GetProfilesByAgentAsync(agentId))
+        {
+            var user = await store.GetUserByIdAsync(profile.UserId);
+            if (user?.Role.Equals("player", StringComparison.OrdinalIgnoreCase) != true) continue;
+            result.Add(new AdminUserDto(user.Id, user.Username, profile.DisplayName, user.PhoneNumber, profile.WalletBalance,
+                user.Role, user.CreatedUtc, profile.LastSeenUtc, user.Email, user.FullName, agentId, agent.Name));
+        }
+        return result;
+    }
+
+    private static AgentDto ToDto(Agent agent)
+        => new(agent.Id, agent.Name, agent.Code, agent.PhoneNumber, agent.IsActive, agent.CreditPool, agent.CreatedUtc);
 }
