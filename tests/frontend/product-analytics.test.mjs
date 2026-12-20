@@ -67,3 +67,15 @@ test('analytics is a no-op when disabled or the SDK is unavailable', () => {
     const unavailable = loadAnalytics({ enabled: true });
     assert.equal(unavailable.track('login_completed', { role: 'player' }), false);
 });
+
+
+test('analytics script tags contain real HTML line breaks', async () => {
+    const html = await readFileSync('server/src/Lucky5.Api/wwwroot/index.html', 'utf8');
+    assert.equal(html.includes('</script>\\n    <script src="/js/game.js'), false);
+});
+
+test('admin shell provides a no-op boundary before async analytics load', async () => {
+    const shell = await readFileSync('server/src/Lucky5.Api/wwwroot/admin/js/admin-shell.js', 'utf8');
+    assert.equal(shell.includes('Lucky5Analytics = {'), true);
+    assert.equal(shell.includes('analyticsScript.async = false'), true);
+});
