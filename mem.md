@@ -18,32 +18,28 @@
 
 ## Visual Target
 
-- AI9/ai9poker-style portrait (9:16) arcade cabinet parity
-- Retro, tactile, asset-driven. Do NOT modernize into flat casino UI.
-- CSS override chain: `cabinet-layout-vnext.css` → `game.css` → `cabinet-v8-*.css` → `cabinet-ai9-parity.css` (final authority)
+- Lucky5 uses a 9:16 portrait cabinet with a dark playfield, colored readouts and tactile keys.
+- `cabinet-display.css` is the final display layer. It sets the local IBM Plex Mono font, display palette and live key labels. Read the load order in `index.html` for geometry and earlier layers. [Visual milestone](docs/CABINET_VISUAL_FIDELITY.md)
 
 ## Card Design Standards
 
 - 2.5:3.5 aspect ratio, pure white background, 1px solid black border, border-radius: 0
 - DOM-based card faces (`.card-front .card-corner .card-suit-large`) — no PNG card assets
-- `.du-card-slot` sizing: `flex: 0 0 16%`, card frames use `aspect-ratio: 313/528`
+- Double-up uses a five-column grid. Card frames use `aspect-ratio: 313/528` and are capped by the playfield height.
 - Font sizing: `clamp()` in DU mode, `cqh` units for main hand (game-screen container query context)
 - `.active-win-row`: solid white bg (#ffffff) + black text, no cyan glow or text-shadow
 
 ## VSYNC-Locked Timing (60Hz Cabinet Clock)
 
-- **One global stagger**: `staggerFrames: 11` (or `12` in wildwitch) drives ALL card reveals (deal, draw/redeal, DU). Deal and redeal (draw) timings are strictly equal and identical (`staggerFrames`, `dealBaseFrames: 5`, `dealDurationFrames: 11`).
-- All card animation uses `CabinetClock.delayTicks()` — zero ms→frame conversion jitter
-- Config: `game-config.js` → frame values (`staggerFrames: 11`, `dealBaseFrames: 5`, `dealDurationFrames: 11`, `drawStaggerFrames: 11`, `drawRevealStartFrames: 5`)
-- Legacy ms aliases via computed getters for backward compat with game.js fallback paths
-- Total deal / full redeal: ~900ms (5 cards), animation: cards appear in-place with scale-pop "thump" effect (`.card-deal-thump` / `v8-card-thump-in` keyframe: scale 0.65→1.08→0.94→1.02→1.0). No off-screen slide or drop-from-above. Draw replacement: `.card-draw-thump` / `v8-card-draw-thump` keyframe (scale 0.55→1.10→0.92→1.03→1.0), only non-held cards animate. Old `deal-in`/`slide-in` classes (translateY(-100%) drop) removed.
+- Deal and full draw start after 5 ticks, reveal a card every 12 ticks, and settle after 11 more ticks. Five reveals take about 1.07 seconds. Held cards stay in place during DRAW.
+- `game-config.js` owns frame counts and legacy millisecond aliases. `CabinetClock.delayTicks()` schedules the reveals. The final display layer applies the shared in-place `cabinet-card-settle` animation.
+- BET reserves once, then shows at most 12 meter steps with 3 ticks between them. The saved wager and available credits come from the accepted response.
 
 ## Button System
 
-- PNG assets in `wwwroot/assets/images/` mapped by CSS class: hold, big, small, cancel_hold, deal_draw, bet, take_half, take_score, menu
-- DEAL DRAW = red, BET = green, HOLD = yellow
-- `::before` pseudo-elements show text labels as fallback
-- Disabled state: opacity 0.6-0.75 (reduced from 0.35), grayscale(0.3) brightness(0.7-0.85)
+- Live labels in `index.html` handle HOLD/FH and BET/SWITCH. The menu retains its icon asset.
+- DEAL/DRAW is red, BET is green, HOLD is yellow, and SWITCH is copper.
+- The display stylesheet dims unavailable keys and outlines keyboard focus.
 - Menu panel: `position: fixed; z-index: 9999/10000`
 - Admin modal (cash-in/cash-out): `position: fixed; z-index: 20000` — must be above menu
 
@@ -54,7 +50,10 @@
 - Deck-wide shadow burst on first card landing (`.card-area-thump`)
 - `enterDoubleUp()` / `updateDoubleUpTrail()` / `exitDoubleUp()`: DU mode lifecycle
 - All timing via `CabinetClock.delayTicks()` with frame counts from `_config`
-- Shuffle: `shuffleFrameMs: 30` (rapid reel blur), uses `delayTicks(frameTicks)` for loop
+- The double-up reel uses `shuffleCycleTicks: 12` and `shuffleFlipTicks: 2` from `game-config.js`. The 12-tick cadence matches deal and draw. BIG and SMALL stop the reel before the server returns the challenger.
+- The final display layer shares the settle animation across deal, draw and challenger reveals. The stage passes the duration in cabinet ticks. Reduced motion keeps the waiting card stationary and hides the screen flash.
+- `last_played_stake` is the played amount shown at idle. `repeat_stake` is the exact amount DEAL can charge now without a reservation. BET begins a new selection at the allowed minimum.
+- The red Lucky5 status follows the confirmed protection flag. The screen flash and card outlines run independently on the cabinet clock.
 
 ## Key Files
 
@@ -66,7 +65,8 @@
 | `cabinet-stage-vnext.js?v=10` | Card choreography, hold lamps, DU viewport — all `delayTicks()` |
 | `cabinet-clock.js?v=1` | 60Hz deterministic tick clock, `delayTicks()`, `CabinetInput` scanner |
 | `cabinet-orchestrator-vnext.js?v=2` | State sync, button guards, input capture, deal verification |
-| `cabinet-ai9-parity.css?v=4` | Final CSS authority: geometry, z-index, button PNGs, admin modal |
+| `cabinet-ai9-parity.css` | Legacy cabinet geometry, layers, asset mappings and modal styles |
+| `cabinet-display.css` | Final typography, payout and meter colors, keycaps and protection status |
 | `cabinet-v8-quality.css?v=9` | Card face CSS, button styles, DU card sizing, disabled states, thump keyframes |
 
 ## Cache Busting

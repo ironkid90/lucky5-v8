@@ -27,7 +27,9 @@ public sealed class Machine
     /// the machine freezes and the player must cash out.
     /// Tier 1 (2500-5000): 11M | Tier 2 (5000-10000): 22M | Tier 3 (10000-20000): 44M
     /// </summary>
-    public decimal CloseThreshold => MinBet switch
+    public decimal? CloseThresholdOverride { get; init; }
+
+    public decimal CloseThreshold => CloseThresholdOverride ?? MinBet switch
     {
         >= 10000 => 44_000_000m,
         >= 5000 => 22_000_000m,

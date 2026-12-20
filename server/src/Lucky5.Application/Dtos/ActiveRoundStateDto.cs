@@ -31,7 +31,8 @@ public sealed record ActiveRoundStateDto(
 
     bool TakeHalfUsed,
 
-    DoubleUpStateDto? DoubleUpSession);
+    DoubleUpStateDto? DoubleUpSession,
+    decimal JackpotWinAmount = 0m);
 
 /// <summary>
 /// Snapshot of the Lucky5 double-up session for reconnect hydration.

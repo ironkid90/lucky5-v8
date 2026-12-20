@@ -157,6 +157,101 @@
             'use strict';
 
             var currentAgentId = null;
+            var creditBusy = false;
+
+            function isAdmin() {
+                return String(window.AdminSession.get()?.profile?.role).toLowerCase() === 'admin';
+            }
+
+            async function confirmCredit(label, amount, submit) {
+                if (creditBusy) return;
+                var storageKey = 'lucky5.operator.pendingCredit';
+                var pending = JSON.parse(sessionStorage.getItem(storageKey) || 'null');
+                if (pending && (pending.label !== label || pending.amount !== amount)) {
+                    throw new Error('Retry the pending credit request before submitting another operation.');
+                }
+                if (!pending) {
+                    var reason = window.prompt(label + ' of ' + formatCurrency(Math.abs(amount)) + ' credits. Enter the reason.');
+                    if (!reason || reason.trim().length < 3) return;
+                    pending = { label, amount, reason: reason.trim(), requestId: crypto.randomUUID() };
+                    sessionStorage.setItem(storageKey, JSON.stringify(pending));
+                }
+                creditBusy = true;
+                try {
+                    var receipt = await submit(pending);
+                    sessionStorage.removeItem(storageKey);
+                    return receipt;
+                } catch (error) {
+                    if (error.status && error.status < 500) sessionStorage.removeItem(storageKey);
+                    throw error;
+                } finally {
+                    creditBusy = false;
+                }
+            }
+
+            var statementRequest = 0;
+
+            function readStatementFilters() {
+                var form = document.getElementById('agent-credit-filter');
+                return Object.fromEntries([...new FormData(form)].filter(([, value]) => value.trim()));
+            }
+
+            async function loadStatement() {
+                var view = document.getElementById('agent-credit-statement');
+                if (!view) return;
+                var agentId = currentAgentId;
+                var request = ++statementRequest;
+                try {
+                    var rows = await window.AdminApi.getCreditStatement(agentId, readStatementFilters());
+                    if (request !== statementRequest || agentId !== currentAgentId || !view.isConnected) return;
+                    view.innerHTML =
+                        (rows.length ? '<table class="admin-table"><thead><tr><th>Time</th><th>Receipt</th><th>Pool change</th><th>Pool balance</th><th>Wallet change</th><th>Reason</th></tr></thead><tbody>' +
+                        rows.map(function (row, index) {
+                            return '<tr><td>' + formatDate(row.createdUtc) + '</td><td>' + escapeHtml(row.requestId) +
+                                '</td><td>' + formatCurrency(row.poolDelta) + '</td><td>' + formatCurrency(row.poolBalance) +
+                                '</td><td>' + formatCurrency(row.walletDelta) + '</td><td>' + escapeHtml(row.reason) +
+                                (isAdmin() && !row.reversesRequestId ? ' <button class="admin-btn admin-btn-sm agent-reverse-credit" type="button" data-index="' + index + '">Reverse</button>' : '') +
+                                '</td></tr>';
+                        }).join('') + '</tbody></table>' : '<p>No credit receipts yet.</p>');
+                    var report = document.createElement('form');
+                    report.className = 'admin-form-row';
+                    report.innerHTML = '<label>From <input class="admin-input" type="date" name="from" required></label>' +
+                        '<label>Through <input class="admin-input" type="date" name="through" required></label>' +
+                        '<button class="admin-btn" type="submit">Reconcile pool</button><output></output>';
+                    view.append(report);
+                    report.addEventListener('submit', async event => {
+                        event.preventDefault();
+                        var fields = new FormData(report);
+                        var from = new Date(fields.get('from') + 'T00:00:00Z');
+                        var until = new Date(fields.get('through') + 'T00:00:00Z');
+                        until.setUTCDate(until.getUTCDate() + 1);
+                        var output = report.querySelector('output');
+                        try {
+                            var totals = await window.AdminApi.reconcilePool(agentId, from.toISOString(), until.toISOString());
+                            output.textContent = 'Opening ' + formatCurrency(totals.openingBalance)
+                                + ' · Credits ' + formatCurrency(totals.poolCredits) + ' · Debits ' + formatCurrency(totals.poolDebits)
+                                + ' · Closing ' + formatCurrency(totals.closingBalance) + ' · Difference ' + formatCurrency(totals.discrepancy)
+                                + ' · ' + totals.receiptCount + ' receipts';
+                        } catch (error) {
+                            output.textContent = error.message;
+                        }
+                    });
+                    view.querySelectorAll('.agent-reverse-credit').forEach(button => {
+                        button.addEventListener('click', async () => {
+                            var row = rows[Number(button.dataset.index)];
+                            try {
+                                var result = await confirmCredit('Reverse receipt ' + row.requestId, row.poolDelta, request =>
+                                    window.AdminApi.reverseCredit(agentId, { ...request, originalActorId: row.actorId, originalRequestId: row.requestId }));
+                                if (result) { renderAgents(); await loadStatement(); }
+                            } catch (error) {
+                                window.AdminShell.showToast(error.message, 'error');
+                            }
+                        });
+                    });
+                } catch (error) {
+                    view.textContent = error.message;
+                }
+            }
 
             function ensureModal(modalId) {
                 var modal = document.getElementById(modalId);
@@ -202,7 +297,7 @@
 
                 tbody.innerHTML = '<tr><td colspan="7"><div class="admin-loading-state"><span class="admin-spinner"></span> Loading agents...</div></td></tr>';
 
-                window.AdminApi.getAgentsSummary()
+                (isAdmin() ? window.AdminApi.getAgentsSummary() : window.AdminApi.getAgents())
                     .then(function (agents) {
                         if (!agents || !agents.length) {
                             tbody.innerHTML = '<tr><td colspan="7"><div class="admin-empty-state"><h3>No agents found</h3><p>Create an agent to get started.</p></div></td></tr>';
@@ -275,7 +370,8 @@
                             '<td>' +
                                 '<div class="admin-form-row" style="gap:6px;">' +
                                     '<input class="admin-input admin-load-credit-amount" data-user-id="' + user.userId + '" type="number" step="0.01" placeholder="Amount" style="width:90px;" />' +
-                                    '<button class="admin-btn admin-btn-sm admin-load-credit-btn" data-user-id="' + user.userId + '" type="button">Load</button>' +
+                                    '<button class="admin-btn admin-btn-sm admin-load-credit-btn" data-user-id="' + user.userId + '" type="button">Fund</button>' +
+                                    '<button class="admin-btn admin-btn-sm admin-load-credit-btn" data-user-id="' + user.userId + '" data-collect="true" type="button">Collect</button>' +
                                 '</div>' +
                             '</td>' +
                         '</tr>';
@@ -284,6 +380,14 @@
                 }
 
                 body.innerHTML = usersHtml +
+                    '<h3>Pool statement</h3>' +
+                    '<form id="agent-credit-filter" class="admin-form-row">' +
+                        '<label>Receipt ID <input class="admin-input" name="requestId" /></label>' +
+                        '<label>Player ID <input class="admin-input" name="playerId" /></label>' +
+                        '<button class="admin-btn" type="submit">Find receipts</button>' +
+                        '<button class="admin-btn" type="button" id="agent-credit-export" title="Export up to 200 matching receipts">Export statement</button>' +
+                    '</form><div id="agent-credit-statement" class="admin-table-wrap"></div>' +
+                    (isAdmin() ? '<button id="agent-fund-pool" class="admin-btn" type="button">Fund pool</button>' +
                     '<div class="admin-mt-16 admin-card" style="background:var(--admin-bg-elevated);border:1px solid var(--admin-border);border-radius:var(--admin-radius);padding:18px 20px;">' +
                         '<h3 style="margin:0 0 12px;font-size:15px;">Assign existing user</h3>' +
                         '<div class="admin-form-row">' +
@@ -297,7 +401,7 @@
                             '</div>' +
                         '</div>' +
                         '<button class="admin-btn admin-btn-primary admin-assign-user-btn" type="button" data-agent-id="' + currentAgentId + '">Assign user</button>' +
-                    '</div>' +
+                    '</div>' : '') +
                     '<div class="admin-mt-16 admin-card" style="background:var(--admin-bg-elevated);border:1px solid var(--admin-border);border-radius:var(--admin-radius);padding:18px 20px;">' +
                         '<h3 style="margin:0 0 12px;font-size:15px;">Create user under this agent</h3>' +
                         '<form id="admin-create-user-form" novalidate>' +
@@ -335,35 +439,64 @@
                         '</form>' +
                     '</div>';
 
+                document.getElementById('agent-credit-filter').addEventListener('submit', event => {
+                    event.preventDefault();
+                    loadStatement();
+                });
+                document.getElementById('agent-credit-export').addEventListener('click', async () => {
+                    try {
+                        var blob = await window.AdminApi.exportCreditStatement(currentAgentId, readStatementFilters());
+                        var url = URL.createObjectURL(blob);
+                        var link = document.createElement('a');
+                        link.href = url;
+                        link.download = 'lucky5-credit-statement.csv';
+                        link.click();
+                        setTimeout(() => URL.revokeObjectURL(url), 1000);
+                    } catch (error) {
+                        window.AdminShell.showToast(error.message, 'error');
+                    }
+                });
                 bindUsersModalEvents();
+                loadStatement();
             }
 
             function bindUsersModalEvents() {
                 var body = document.getElementById('admin-users-modal-body');
                 if (!body) return;
 
-                body.querySelectorAll('.admin-load-credit-btn').forEach(function (btn) {
-                    btn.addEventListener('click', function () {
-                        var userId = btn.getAttribute('data-user-id');
-                        var input = btn.previousElementSibling;
-                        var amount = input ? parseFloat(input.value) : NaN;
-                        if (Number.isNaN(amount) || amount <= 0) {
-                            window.AdminShell.showToast('Enter a valid credit amount.', 'error');
+                var fundPool = document.getElementById('agent-fund-pool');
+                if (fundPool) fundPool.addEventListener('click', async () => {
+                    var amount = Number(window.prompt('Pool funding amount'));
+                    if (!(amount > 0)) return;
+                    try {
+                        var receipt = await confirmCredit('Fund pool ' + currentAgentId, amount,
+                            request => window.AdminApi.loadCredit(currentAgentId, request));
+                        if (receipt) { renderAgents(); await loadStatement(); }
+                    } catch (error) {
+                        window.AdminShell.showToast(error.message, 'error');
+                    }
+                });
+
+                body.querySelectorAll('.admin-load-credit-btn').forEach(button => {
+                    button.addEventListener('click', async () => {
+                        var userId = button.dataset.userId;
+                        var input = button.parentNode.querySelector('input');
+                        var amount = Number(input.value);
+                        if (!(amount > 0)) {
+                            window.AdminShell.showToast('Enter a positive amount.', 'error');
                             return;
                         }
-                        btn.disabled = true;
-                        window.AdminApi.loadCredit(currentAgentId, amount)
-                            .then(function (agent) {
-                                window.AdminShell.showToast('Credit loaded successfully. Pool: ' + formatCurrency(agent.creditPool), 'success');
-                                input.value = '';
+                        var collect = button.dataset.collect === 'true';
+                        try {
+                            var receipt = await confirmCredit((collect ? 'Collect from ' : 'Fund ') + userId,
+                                collect ? -amount : amount, request => window.AdminApi.transferPlayerCredit(currentAgentId, userId, request));
+                            if (receipt) {
                                 renderAgents();
-                            })
-                            .catch(function (error) {
-                                window.AdminShell.showToast((error && error.message) || 'Failed to load credit.', 'error');
-                            })
-                            .finally(function () {
-                                btn.disabled = false;
-                            });
+                                openAgentUsers(currentAgentId, '');
+                            }
+                        } catch (error) {
+                            window.AdminShell.showToast(error.message, 'error');
+                        }
                     });
                 });
 
@@ -415,7 +548,8 @@
                             phoneNumber: phoneNumber,
                             email: email,
                             fullName: fullName,
-                            dateOfBirth: dob ? new Date(dob).toISOString() : null
+                            dateOfBirth: dob ? new Date(dob).toISOString() : null,
+                            agentId: Number(currentAgentId)
                         };
 
                         var submitBtn = form.querySelector('button[type="submit"]');
@@ -451,6 +585,7 @@
                 ensureModal('admin-create-agent-modal');
                 ensureModal('admin-users-modal');
 
+                document.getElementById('admin-create-agent-btn').hidden = !isAdmin();
                 document.getElementById('admin-create-agent-btn').addEventListener('click', function () {
                     document.getElementById('admin-create-agent-form').reset();
                     openModal('admin-create-agent-modal');
@@ -473,7 +608,7 @@
 
                     window.AdminApi.createAgent({ name: name, code: code, phoneNumber: phoneNumber })
                         .then(function (agent) {
-                            window.AdminShell.showToast('Agent created successfully.', 'success');
+                            window.prompt('Copy the initial password for ' + agent.code, agent.initialPassword);
                             closeModal('admin-create-agent-modal');
                             form.reset();
                             renderAgents();

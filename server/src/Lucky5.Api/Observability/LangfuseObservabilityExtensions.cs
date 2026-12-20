@@ -73,6 +73,7 @@ public static class LangfuseObservabilityExtensions
                 tracing
                     .SetSampler(new TraceIdRatioBasedSampler(sampleRatio))
                     .AddProcessor(new LangfuseBaggageSpanProcessor(BaggageKeysToPromote))
+                    .AddSource("Lucky5.Cabinet")
                     .AddAspNetCoreInstrumentation(options =>
                     {
                         options.Filter = ShouldTraceRequest;

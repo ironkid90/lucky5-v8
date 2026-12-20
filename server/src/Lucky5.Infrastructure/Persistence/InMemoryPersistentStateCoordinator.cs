@@ -52,6 +52,8 @@ public sealed class InMemoryPersistentStateCoordinator : IPersistentStateCoordin
                     .ThenBy(entry => entry.Id)
                     .Select(CloneForSnapshot)
                     .ToArray(),
+                OperatorCredits = inMemoryStore.OperatorCredits.Values.ToArray(),
+                Audit = inMemoryStore.AdminAuditRecords.ToArray(),
                 Agents = inMemoryStore.Agents.Values
                     .OrderBy(agent => agent.Id)
                     .Select(CloneForSnapshot)
@@ -85,6 +87,8 @@ public sealed class InMemoryPersistentStateCoordinator : IPersistentStateCoordin
             inMemoryStore.ActiveRounds.Clear();
             inMemoryStore.WalletLedger.Clear();
             inMemoryStore.Agents.Clear();
+            inMemoryStore.OperatorCredits.Clear();
+            inMemoryStore.AdminAuditRecords.Clear();
             inMemoryStore.MachineSessions.Clear();
 
             while (inMemoryStore.Ledger.TryTake(out _))
@@ -157,6 +161,12 @@ public sealed class InMemoryPersistentStateCoordinator : IPersistentStateCoordin
                 inMemoryStore.Ledger.Add(entry);
                 inMemoryStore.WalletLedger.Add(entry);
             }
+
+            foreach (var receipt in snapshot.OperatorCredits)
+                inMemoryStore.OperatorCredits[(receipt.ActorId, receipt.RequestId)] = receipt;
+            foreach (var record in snapshot.Audit.OrderBy(row => row.SequenceNumber))
+                inMemoryStore.AdminAuditRecords.Enqueue(record);
+            inMemoryStore.AdminAuditSequence = snapshot.Audit.Select(row => row.SequenceNumber).DefaultIfEmpty(0).Max();
 
             foreach (var agent in snapshot.Agents.OrderBy(agent => agent.Id))
             {

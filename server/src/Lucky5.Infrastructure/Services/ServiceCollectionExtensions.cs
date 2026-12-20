@@ -26,23 +26,55 @@ public static class ServiceCollectionExtensions
             ?? configuration["DATABASE_URL"]
             ?? configuration["DATABASE:CONNECTION"];
 
-        if (!string.IsNullOrWhiteSpace(databaseConnectionString))
+        var usesPostgres = !string.IsNullOrWhiteSpace(databaseConnectionString);
+        services.AddSingleton<InMemoryDataStore>();
+        if (usesPostgres)
         {
             services.AddDbContext<Lucky5.Infrastructure.Data.Lucky5DbContext>(options =>
                 options.UseNpgsql(databaseConnectionString));
             services.AddScoped<IDataStore, Lucky5.Infrastructure.Data.Repositories.EfCoreDataStore>();
-            // Also keep InMemoryDataStore for anything that tightly couples to it internally, but prefer IDataStore
-            services.AddSingleton<InMemoryDataStore>();
+            services.AddHealthChecks().AddCheck<PostgresReadiness>("postgres");
+
         }
         else
         {
-            services.AddSingleton<InMemoryDataStore>();
             services.AddSingleton<IDataStore, InMemoryDataStoreAdapter>();
+            AddSnapshotPersistence(services, configuration);
         }
         
         // Register token revocation store
-        services.AddSingleton<ITokenRevocationStore, PersistentTokenRevocationStore>();
+        services.AddScoped<ITokenRevocationStore, PersistentTokenRevocationStore>();
         
+        services.AddHealthChecks().AddCheck("basic", () => HealthCheckResult.Healthy("Application is running"));
+        services.AddOptions<MachineCacheTtlOptions>()
+            .Bind(configuration.GetSection("MachineCache"));
+        services.AddSingleton<IMachineStateCache>(sp =>
+        {
+            var opts = sp.GetRequiredService<IOptions<MachineCacheTtlOptions>>().Value;
+            return new InMemoryMachineStateCache(usesPostgres
+                ? new MachineCacheTtlOptions { ActiveRoundTtl = TimeSpan.Zero, MachineSessionTtl = TimeSpan.Zero }
+                : opts);
+        });
+        services.AddScoped<ITokenService, SimpleTokenService>();
+        services.AddSingleton<IEntropyGenerator, DefaultEntropyGenerator>();
+        services.AddScoped<IAuthService, AuthService>();
+        services.AddScoped<IGameService, GameService>();
+        services.AddScoped<IAdminService, AdminService>();
+        services.AddScoped<IAdminContentService, AdminContentService>();
+        services.AddScoped<IAdminAuditService, AdminAuditService>();
+        services.AddScoped<ICabinetDeviceAuthService, CabinetDeviceAuthService>();
+        services.AddScoped<IGeneralService, GeneralService>();
+        services.AddScoped<IRewardService, RewardService>();
+        services.AddSingleton<INotificationService, FirebaseNotificationService>();
+        services.AddScoped<IAgentService, AgentService>();
+        services.AddScoped<OperatorCreditService>();
+        services.AddSingleton<ISpectatorTracker, SpectatorTracker>();
+
+        return services;
+    }
+
+    private static void AddSnapshotPersistence(IServiceCollection services, IConfiguration configuration)
+    {
         // Register new persistence services from migration pack
         services.AddOptions<PersistentStateCheckpointOptions>()
             .Bind(configuration.GetSection("Persistence"));
@@ -112,31 +144,6 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<PersistentStateCheckpointService>();
         services.AddHostedService(sp => sp.GetRequiredService<PersistentStateCheckpointService>());
         
-        // Add health checks
-        services.AddHealthChecks()
-            .AddCheck<PersistentStateHealthCheck>("persistence")
-            .AddCheck("basic", () => HealthCheckResult.Healthy("Application is running"));
-        services.AddOptions<MachineCacheTtlOptions>()
-            .Bind(configuration.GetSection("MachineCache"));
-        services.AddSingleton<IMachineStateCache>(sp =>
-        {
-            var opts = sp.GetRequiredService<IOptions<MachineCacheTtlOptions>>().Value;
-            return new InMemoryMachineStateCache(opts);
-        });
-        services.AddSingleton<ITokenService, SimpleTokenService>();
-        services.AddSingleton<IEntropyGenerator, DefaultEntropyGenerator>();
-        services.AddScoped<IAuthService, AuthService>();
-        services.AddScoped<IGameService, GameService>();
-        services.AddScoped<IAdminService, AdminService>();
-        services.AddScoped<IAdminContentService, AdminContentService>();
-        services.AddSingleton<IAdminAuditService, AdminAuditService>();
-        services.AddSingleton<ICabinetDeviceAuthService, CabinetDeviceAuthService>();
-        services.AddScoped<IGeneralService, GeneralService>();
-        services.AddScoped<IRewardService, RewardService>();
-        services.AddSingleton<INotificationService, FirebaseNotificationService>();
-        services.AddScoped<IAgentService, AgentService>();
-        services.AddSingleton<ISpectatorTracker, SpectatorTracker>();
-
-        return services;
+        services.AddHealthChecks().AddCheck<PersistentStateHealthCheck>("persistence");
     }
 }
