@@ -14,18 +14,21 @@
 
     <!-- Asset Preloading -->
         <link rel="preload" href="/css/cabinet-v8-quality.css?v=14" as="style">
-        <link rel="preload" href="/css/game.css?v=26" as="style">
+        <link rel="preload" href="/css/game.css?v=28" as="style">
 
         <title>Lucky 5 - Video Poker</title>
-        <link rel="stylesheet" href="/css/game.css?v=26">
-        <link rel="stylesheet" href="/css/cabinet-layout-vnext.css?v=2">
-        <link rel="stylesheet" href="/css/cabinet-labels-vnext.css?v=3">
+        <link rel="stylesheet" href="/css/game.css?v=28">
+        <link rel="stylesheet" href="/css/cabinet-layout-vnext.css?v=3">
+        <link rel="stylesheet" href="/css/cabinet-labels-vnext.css?v=4">
         <link rel="stylesheet" href="/css/cabinet-shell-vnext.css?v=2">
         <link rel="stylesheet" href="/css/cabinet-frame-vnext.css?v=3">
         <link rel="stylesheet" href="/css/cabinet-frame-azurefix.css?v=1">
-        <link rel="stylesheet" href="/css/cabinet-v8-realism.css?v=4">
+        <link rel="stylesheet" href="/css/cabinet-v8-realism.css?v=5">
         <link rel="stylesheet" href="/css/cabinet-v8-quality.css?v=14">
         <link rel="stylesheet" href="/css/cabinet-ai9-parity.css?v=13">
+        <!-- HQ asset mappings, followed by the cabinet display styles -->
+        <link rel="stylesheet" href="/css/cabinet-v8-hq.css?v=1">
+        <link rel="stylesheet" href="/css/cabinet-display.css?v=3">
     <link rel="icon" href="/assets/images/coin.png">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -103,6 +106,12 @@
                         <input type="password" id="auth-password" placeholder="PASSWORD">
                         <button type="button" id="auth-submit" class="auth-btn">LOGIN</button>
                     </form>
+                    <div id="otp-panel" class="auth-otp-panel" hidden>
+                        <label for="auth-otp">CONFIRMATION CODE</label>
+                        <input type="text" id="auth-otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="ENTER CODE">
+                        <button type="button" id="auth-verify-otp" class="auth-btn">VERIFY CODE</button>
+                        <button type="button" id="auth-resend-otp" class="auth-link-btn">RESEND CODE</button>
+                    </div>
                     <div id="auth-toggle" class="auth-toggle"><span class="auth-toggle-label">NO ACCOUNT?</span> <span>SIGN UP</span></div>
                 </div>
             </div>
@@ -347,9 +356,8 @@
                     <span class="jp-meter-label"><span id="jp-fh-rank">A</span></span>
                     <span class="jp-counter jp-counter-fh" id="jp-counter-fh" data-jackpot-slot="fh"><span class="jp-cval">0</span></span>
                 </div>
+                <div id="lucky5-banner" role="status" aria-atomic="true"></div>
             </div>
-
-            <div id="lucky5-banner" data-zone="label-band">LUCKY 5 IS ACTIVE</div>
 
             <!-- Idle attract title lives in the SCREEN zone (not in controls) so
                  it reads like an arcade cabinet VFD attract banner sitting on
@@ -367,7 +375,7 @@
                 <div id="stake-display" class="stake-val">STAKE<br><span>0</span></div>
             </div>
 
-            <!-- Watermark: always-visible "LUCKY 5 POKER" behind cards, cyan glow -->
+            <!-- Cabinet watermark behind the cards -->
             <div id="watermark">LUCKY 5 POKER</div>
 
             <div id="card-area" data-zone="card-stage"></div>
@@ -431,23 +439,27 @@
             <!-- Control deck (board background) -->
             <div id="controls" data-zone="controls">
                 <div id="hold-row" data-zone="hold-row" class="hold-row">
-                    <button class="cab-btn cab-hold" data-index="0"></button>
-                    <button class="cab-btn cab-hold" data-index="1"></button>
-                    <button class="cab-btn cab-hold" data-index="2"></button>
-                    <button class="cab-btn cab-hold" data-index="3"></button>
-                    <button class="cab-btn cab-hold" data-index="4"></button>
+                    <button class="cab-btn cab-hold" data-index="0" type="button">
+                        <span class="cab-key-label"><span class="hold-label">HOLD</span><span class="fh-label">FH</span></span>
+                    </button>
+                    <button class="cab-btn cab-hold" data-index="1" type="button"><span class="cab-key-label">HOLD</span></button>
+                    <button class="cab-btn cab-hold" data-index="2" type="button"><span class="cab-key-label">HOLD</span></button>
+                    <button class="cab-btn cab-hold" data-index="3" type="button"><span class="cab-key-label">HOLD</span></button>
+                    <button class="cab-btn cab-hold" data-index="4" type="button"><span class="cab-key-label">HOLD</span></button>
                 </div>
                 <div id="action-row" data-zone="action-row" class="action-row">
-                    <button id="btn-big" class="cab-btn cab-big"></button>
-                    <button id="btn-small" class="cab-btn cab-small"></button>
-                    <button id="btn-cancel" class="cab-btn cab-cancel"></button>
-                    <button id="btn-deal" class="cab-btn cab-deal"></button>
-                    <button id="btn-bet" class="cab-btn cab-bet"></button>
+                    <button id="btn-big" class="cab-btn cab-big" type="button"><span class="cab-key-label">BIG</span></button>
+                    <button id="btn-small" class="cab-btn cab-small" type="button"><span class="cab-key-label">SMALL</span></button>
+                    <button id="btn-cancel" class="cab-btn cab-cancel" type="button"><span class="cab-key-label">CANCEL<br>HOLD</span></button>
+                    <button id="btn-deal" class="cab-btn cab-deal" type="button"><span class="cab-key-label">DEAL<br>DRAW</span></button>
+                    <button id="btn-bet" class="cab-btn cab-bet" type="button">
+                        <span class="cab-key-label"><span class="bet-label">BET</span><span class="switch-label">SWITCH</span></span>
+                    </button>
                 </div>
                 <div id="bottom-row" data-zone="bottom-row" class="bottom-row">
-                    <button id="btn-take-half" class="cab-btn cab-takehalf"></button>
-                    <button id="btn-menu" class="cab-btn cab-menu"></button>
-                    <button id="btn-take-score" class="cab-btn cab-takescore"></button>
+                    <button id="btn-take-half" class="cab-btn cab-takehalf" type="button"><span class="cab-key-label">TAKE HALF</span></button>
+                    <button id="btn-menu" class="cab-btn cab-menu" type="button" aria-label="Menu"></button>
+                    <button id="btn-take-score" class="cab-btn cab-takescore" type="button"><span class="cab-key-label">TAKE SCORE</span></button>
                 </div>
             </div>
             </div>
@@ -465,7 +477,7 @@
     </div>
 
     <!-- Retro Cabinet-Themed Dialog Modal (Root level for proper z-index overlay) -->
-    <div id="admin-modal-container" class="admin-modal-overlay" style="display: none;">
+    <div id="admin-modal-container" class="admin-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="admin-modal-title" aria-describedby="admin-modal-message" style="display: none;">
         <div class="admin-modal-box">
             <div class="admin-modal-bezel"></div>
             <div class="admin-modal-header">
@@ -484,26 +496,28 @@
     </div>
 
     <script src="/js/signalr.min.js?v=8.0.0"></script>
-    <script src="/js/game-config.js?v=17"></script>
+    <script src="/js/game-config.js?v=20"></script>
+    <!-- HQ toggle must load before stage/game so first paint uses the right asset root -->
+    <script src="/js/cabinet-hq-toggle.js?v=1"></script>
     <script src="/js/presentation-noise.js?v=1"></script>
-    <script src="/js/api-client.js?v=2"></script>
+    <script src="/js/api-client.js?v=3"></script>
     <script src="/js/paytable-canvas.js?v=1"></script>
-    <script src="/js/cabinet-clock.js?v=1"></script>
+    <script src="/js/cabinet-clock.js?v=2"></script>
 
     <script src="/js/no_sleep.js?v=1"></script>
-    <script src="/js/game.js?v=45"></script>
-    <script src="/js/cabinet-stage-vnext.js?v=16"></script>
-    <script src="/js/cabinet-pace-vnext.js?v=1"></script>
+    <script src="/js/product-analytics.js?v=1"></script>\n    <script src="/js/game.js?v=59"></script>
+    <script src="/js/cabinet-stage-vnext.js?v=20"></script>
+    <script src="/js/cabinet-pace-vnext.js?v=4"></script>
     <script src="/js/cabinet-image-cache.js?v=1"></script>
     <script src="/js/cabinet-firebase.js?v=1"></script>
     <script src="/js/cabinet-bonus.js?v=1"></script>
     <script src="/js/cabinet-shell-vnext.js?v=1"></script>
-    <script src="/js/cabinet-state-vnext.js?v=2"></script>
-        <script src="/js/cabinet-store-vnext.js?v=2"></script>
+    <script src="/js/cabinet-state-vnext.js?v=5"></script>
+        <script src="/js/cabinet-store-vnext.js?v=3"></script>
         <script src="/js/cabinet-client-stores.js?v=2"></script>
         <script src="/js/cabinet-audio-vnext.js?v=1"></script>
     <script src="/js/cabinet-transition-vnext.js?v=1"></script>
-    <script src="/js/cabinet-orchestrator-vnext.js?v=3"></script>
+    <script src="/js/cabinet-orchestrator-vnext.js?v=4"></script>
     <script src="/js/cabinet-ai9-button-images.js?v=2"></script>
     <script src="/js/cabinet-v8-effects.js?v=3"></script>
 </body>

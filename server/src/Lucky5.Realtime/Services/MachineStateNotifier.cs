@@ -38,7 +38,7 @@ public sealed class MachineStateNotifier(
             await using var scope = scopeFactory.CreateAsyncScope();
             var gameService = scope.ServiceProvider.GetRequiredService<IGameService>();
             var payload = await BuildPayloadAsync(gameService, machineId, userId);
-            await FanOutAsync(machineId, payload);
+            await FanOutAsync(machineId, userId, payload, CancellationToken.None);
         }
         catch (Exception ex)
         {
@@ -58,7 +58,7 @@ public sealed class MachineStateNotifier(
 
             var gameService = scope.ServiceProvider.GetRequiredService<IGameService>();
             var payload = await BuildPayloadAsync(gameService, round.MachineId, userId);
-            await FanOutAsync(round.MachineId, payload);
+            await FanOutAsync(round.MachineId, userId, payload, CancellationToken.None);
         }
         catch (Exception ex)
         {
@@ -66,7 +66,7 @@ public sealed class MachineStateNotifier(
         }
     }
 
-    private async Task FanOutAsync(int machineId, object payload)
+    private async Task FanOutAsync(int machineId, Guid? userId, object payload, CancellationToken ct)
     {
         // The machine group (the seated player's own connections) receives the
         // full payload. Spectators receive a sanitized copy: cards, DU state and
@@ -75,19 +75,26 @@ public sealed class MachineStateNotifier(
         // cash-in, and session identity are private to the player.
         var spectatorPayload = SanitizeForSpectators(payload);
 
-        // CancellationToken.None is intentional: the broadcast is fire-and-forget
-        // from the controller and must outlive the originating request — aborting
-        // fan-out when the acting player's HTTP request completes would drop
-        // spectator updates on every quick disconnect.
-        await hub.Clients
-            .Group(CarrePokerGameHub.MachineGroupNamePublic(machineId))
-            .SendAsync(MachineStateUpdatedEvent, payload, CancellationToken.None);
-        await hub.Clients
-            .Group(CarrePokerGameHub.SpectatorGroupNamePublic(machineId))
-            .SendAsync(MachineStateUpdatedEvent, spectatorPayload, CancellationToken.None);
+        if (userId is Guid player)
+        {
+            await hub.Clients.Group(CarrePokerGameHub.PlayerStateGroup(machineId, player))
+                .SendAsync(MachineStateUpdatedEvent, payload, ct);
+        }
+        await hub.Clients.Group(CarrePokerGameHub.SpectatorGroupNamePublic(machineId))
+            .SendAsync(MachineStateUpdatedEvent, spectatorPayload, ct);
     }
 
-    private static readonly string[] PrivateCreditFields = ["wallet_balance", "credit_balance", "total_cash_in"];
+    public async Task PublishCabinetEventAsync(Lucky5.Domain.Entities.CabinetEventRecord record, CancellationToken ct)
+    {
+        using var payload = JsonDocument.Parse(record.PayloadJson);
+        var snapshot = payload.RootElement.GetProperty("snapshot");
+        var fields = new Dictionary<string, object>();
+        foreach (var field in snapshot.EnumerateObject())
+            fields.Add(field.Name, field.Value);
+        await FanOutAsync(record.MachineId, record.UserId, fields, ct);
+    }
+
+    private static readonly string[] PrivateCreditFields = ["wallet_balance", "credit_balance", "total_cash_in", "reservation_id", "reservation_expires_utc", "cash_out_threshold"];
     private static readonly string[] PrivateSessionFields = ["authenticated_user_id", "session_id"];
 
     private static object SanitizeForSpectators(object payload)
@@ -115,12 +122,7 @@ public sealed class MachineStateNotifier(
         var sanitized = new Dictionary<string, object>();
         foreach (var property in section.EnumerateObject())
         {
-            if (fields.Any(f => property.NameEquals(f)))
-            {
-                sanitized[property.Name] = "0";
-                continue;
-            }
-            sanitized[property.Name] = property.Value;
+            if (!fields.Any(f => property.NameEquals(f))) sanitized[property.Name] = property.Value;
         }
         dict[sectionKey] = sanitized;
     }

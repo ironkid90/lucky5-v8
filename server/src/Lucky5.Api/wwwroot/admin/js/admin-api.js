@@ -202,9 +202,21 @@
         return this.get('/api/admin/dashboard');
     };
 
-    AdminApiClient.prototype.listAudit = function listAudit(take) {
-        var query = take ? ('?take=' + encodeURIComponent(take)) : '';
-        return this.get('/api/admin/audit' + query);
+    AdminApiClient.prototype.listAudit = function listAudit(take, filters = {}) {
+        return this.get('/api/admin/audit?' + new URLSearchParams({ ...filters, take: take || 50 }));
+    };
+
+    AdminApiClient.prototype.downloadCsv = async function downloadCsv(path, filters) {
+        var session = AdminSession.get();
+        var response = await this.fetchImpl(this.baseUrl + path + '?' + new URLSearchParams(filters), {
+            headers: { Accept: 'text/csv', Authorization: 'Bearer ' + session.accessToken }
+        });
+        if (!response.ok) throw new AdminApiError('Could not export the current view', { status: response.status });
+        return response.blob();
+    };
+
+    AdminApiClient.prototype.exportAudit = function exportAudit(filters) {
+        return this.downloadCsv('/api/admin/audit.csv', filters);
     };
 
     /* ---------------------------------------------------------- */
@@ -247,8 +259,12 @@
         return this.post('/api/admin/users/' + encodeURIComponent(userId) + '/force-end-session', { machineId: machineId });
     };
 
-    AdminApiClient.prototype.rechargeBonus = function rechargeBonus(userId, rechargeAmount) {
-        return this.post('/api/admin/users/recharge-bonus', { userId: userId, rechargeAmount: rechargeAmount });
+    AdminApiClient.prototype.rechargeBonus = function rechargeBonus(payload) {
+        return this.request('POST', '/api/Admin/users/recharge-bonus', payload);
+    };
+
+    AdminApiClient.prototype.setAccountStatus = function setAccountStatus(id, isActive, reason) {
+        return this.request('POST', '/api/Admin/users/' + encodeURIComponent(id) + '/status', { isActive, reason });
     };
 
     /* ---------------------------------------------------------- */
@@ -267,8 +283,29 @@
         return this.post('/api/agent', payload);
     };
 
-    AdminApiClient.prototype.loadCredit = function loadCredit(agentId, amount) {
-        return this.post('/api/agent/' + encodeURIComponent(agentId) + '/load-credit', { amount: amount });
+    AdminApiClient.prototype.loadCredit = function loadCredit(agentId, request) {
+        return this.post('/api/agent/' + encodeURIComponent(agentId) + '/load-credit', request);
+    };
+
+    AdminApiClient.prototype.transferPlayerCredit = function transferPlayerCredit(agentId, userId, request) {
+        return this.post('/api/agent/' + encodeURIComponent(agentId) + '/users/' + encodeURIComponent(userId) + '/transfer', request);
+    };
+
+    AdminApiClient.prototype.reconcilePool = function reconcilePool(agentId, from, until) {
+        var query = new URLSearchParams({ from, until });
+        return this.get('/api/agent/' + encodeURIComponent(agentId) + '/credits/reconciliation?' + query);
+    };
+
+    AdminApiClient.prototype.getCreditStatement = function getCreditStatement(agentId, filters = {}) {
+        return this.get('/api/agent/' + encodeURIComponent(agentId) + '/credits?' + new URLSearchParams(filters));
+    };
+
+    AdminApiClient.prototype.exportCreditStatement = function exportCreditStatement(agentId, filters) {
+        return this.downloadCsv('/api/agent/' + encodeURIComponent(agentId) + '/credits.csv', filters);
+    };
+
+    AdminApiClient.prototype.reverseCredit = function reverseCredit(agentId, request) {
+        return this.post('/api/agent/' + encodeURIComponent(agentId) + '/credits/reverse', request);
     };
 
     AdminApiClient.prototype.assignUser = function assignUser(agentId, userId) {

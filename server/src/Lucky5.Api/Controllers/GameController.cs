@@ -10,7 +10,8 @@ namespace Lucky5.Api.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
-public class GameController(IGameService gameService, IMachineStateNotifier machineStateNotifier) : ControllerBase
+public class GameController(IGameService gameService, IMachineStateNotifier machineStateNotifier,
+    Lucky5.Application.Interfaces.IDataStore? store = null) : ControllerBase
 {
     private Guid UserId => HttpContext.RequireUserId();
 
@@ -93,13 +94,26 @@ public class GameController(IGameService gameService, IMachineStateNotifier mach
     public async Task<ActionResult<ApiResponse<CabinetCommandResultDto>>> SubmitCabinetCommand([FromBody] CabinetCommandDto command, CancellationToken cancellationToken)
     {
         var result = await gameService.SubmitCabinetCommandAsync(UserId, command, cancellationToken);
-        var response = ApiResponse<CabinetCommandResultDto>.Ok(result, traceId: HttpContext.TraceIdentifier);
+        if (result is { Accepted: true, Status: "accepted", Event: not null } && store?.UsesDurableSeats != true)
+            _ = machineStateNotifier.MachineStateChangedAsync(command.MachineId, UserId);
+        var message = result.Accepted
+            ? "OK"
+            : (result.Error?.Message ?? result.Status);
+        var errors = result.Accepted || string.IsNullOrWhiteSpace(result.Error?.Code)
+            ? []
+            : new[] { result.Error!.Code };
+        var response = new ApiResponse<CabinetCommandResultDto>(
+            result.Accepted,
+            message,
+            result,
+            errors,
+            HttpContext.TraceIdentifier);
 
         return result.Status switch
         {
             "stale_state" => Conflict(response),
             "invalid" or "rejected" or "requires_snapshot" => BadRequest(response),
-            _ => Ok(response)
+            _ => result.Accepted ? Ok(response) : BadRequest(response)
         };
     }
 
@@ -173,11 +187,12 @@ public class GameController(IGameService gameService, IMachineStateNotifier mach
     }
 
     [HttpPost("double-up/half")]
-    public async Task<ActionResult<ApiResponse<DoubleUpResultDto>>> TakeHalfDoubleUp([FromBody] CashoutDoubleUpRequest request, CancellationToken cancellationToken)
+    [HttpPost("double-up/take-half")]
+    public async Task<ActionResult<ApiResponse<DoubleUpResultDto>>> TakeHalfDoubleUp([FromBody] TakeHalfRequest request, CancellationToken cancellationToken)
     {
         try
         {
-            var result = await gameService.TakeHalfAsync(UserId, request.RoundId, cancellationToken);
+            var result = await gameService.TakeHalfAsync(UserId, request.RoundId, cancellationToken, request.ExpectedRoundIndex);
             _ = machineStateNotifier.MachineStateChangedForRoundAsync(request.RoundId, UserId);
             return Ok(ApiResponse<DoubleUpResultDto>.Ok(result, traceId: HttpContext.TraceIdentifier));
         }
@@ -242,21 +257,6 @@ public class GameController(IGameService gameService, IMachineStateNotifier mach
         try
         {
             var result = await gameService.CashoutDoubleUpAsync(UserId, request.RoundId, cancellationToken);
-            _ = machineStateNotifier.MachineStateChangedForRoundAsync(request.RoundId, UserId);
-            return Ok(ApiResponse<DoubleUpResultDto>.Ok(result, traceId: HttpContext.TraceIdentifier));
-        }
-        catch (InvalidOperationException ex)
-        {
-            return BadRequest(new ApiResponse<DoubleUpResultDto>(false, ex.Message, null, [], HttpContext.TraceIdentifier));
-        }
-    }
-
-    [HttpPost("double-up/take-half")]
-    public async Task<ActionResult<ApiResponse<DoubleUpResultDto>>> TakeHalfDoubleUpAlias([FromBody] TakeHalfRequest request, CancellationToken cancellationToken)
-    {
-        try
-        {
-            var result = await gameService.TakeHalfAsync(UserId, request.RoundId, cancellationToken);
             _ = machineStateNotifier.MachineStateChangedForRoundAsync(request.RoundId, UserId);
             return Ok(ApiResponse<DoubleUpResultDto>.Ok(result, traceId: HttpContext.TraceIdentifier));
         }

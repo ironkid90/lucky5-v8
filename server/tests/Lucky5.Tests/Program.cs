@@ -1,5 +1,6 @@
 var failures = new List<string>();
 
+await Lucky5.Tests.StakeReservationTests.RunAsync(failures);
 await Lucky5.Tests.ReplayTests.RunAsync(failures);
 await Lucky5.Tests.CabinetCommandIntegrityTests.RunAsync(failures);
 await Lucky5.Tests.AdminAuditAndCabinetDeviceTests.RunAsync(failures);
@@ -11,6 +12,7 @@ await Lucky5.Tests.PersistentStateRecoveryTests.RunAsync(failures);
 await Lucky5.Tests.HubTests.RunAsync(failures);
 await Lucky5.Tests.CleanRoomEngineTests.RunAsync(failures);
 await Lucky5.Tests.RtpSimulationTests.RunAsync(failures);
+await Lucky5.Tests.RtpConfigurationTests.RunAsync(failures);
 await Lucky5.Tests.AdminContentTests.RunAsync(failures);
 
 if (failures.Count > 0)

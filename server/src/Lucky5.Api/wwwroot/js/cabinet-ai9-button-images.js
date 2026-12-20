@@ -43,7 +43,12 @@ window.CabinetAI9ButtonImages = (function () {
         'cab-menu': { idle: 'menu.png', pressed: 'menu.png' }  // menu has no pressed state
     };
 
+    // HQ layer: when css/cabinet-v8-hq.css is active (body.hq-on), serve the
+    // regenerated high-resolution assets from /assets_hq/ instead of the
+    // original bitmaps. Controlled by js/cabinet-hq-toggle.js (or the ?hq= URL
+    // flag / localStorage 'lucky5-hq'). Default ON.
     const ASSET_BASE = '/assets/images/';
+    const ASSET_BASE_HQ = '/assets_hq/';
 
     /**
      * Set the --btn-image CSS variable on a button element.
@@ -52,8 +57,23 @@ window.CabinetAI9ButtonImages = (function () {
      */
     function _setButtonImage(btn, imageName) {
         if (!btn) return;
-        const url = `url('${ASSET_BASE}${imageName}')`;
+        // Only buttons with regenerated HQ art switch root; menu.png and
+        // any unmapped asset fall back to the standard root.
+        const url = `url('${_assetBaseFor(imageName)}${imageName}')`;
         btn.style.setProperty('--btn-image', url);
+    }
+
+    // Assets that exist in /assets_hq/. Anything else (menu.png) uses std root.
+    const HQ_AVAILABLE = new Set([
+        'hold_off.png','hold_on.png','big.png','big_on.png','small.png','small_on.png',
+        'cancel_hold.png','cancel_hold_on.png','deal_draw.png','deal_draw_on.png',
+        'bet.png','bet_on.png','take_half.png','take_half_on.png',
+        'take_score.png','take_score_on.png','board.png'
+    ]);
+
+    function _assetBaseFor(imageName) {
+        const hq = document.body && document.body.classList.contains('hq-on');
+        return (hq && HQ_AVAILABLE.has(imageName)) ? ASSET_BASE_HQ : ASSET_BASE;
     }
 
     /**
@@ -150,7 +170,11 @@ window.CabinetAI9ButtonImages = (function () {
 
         // Allow manual update if needed
         updateButton: _updateButtonImage,
-        updateAllButtons: _initializeButtonImages
+        updateAllButtons: _initializeButtonImages,
+
+        // Re-resolve asset base when the HQ layer toggles (called by
+        // cabinet-hq-toggle.js after flipping body.hq-on).
+        refreshAssets: _initializeButtonImages
     };
 })();
 

@@ -24,6 +24,7 @@ window.CabinetState = (function () {
             currentBet: 0,
             reservedStake: 0,
             reservationId: null,
+            repeatStake: 0,
             reservationExpiresUtc: null,
             commandBusy: false,
             winAmount: 0,
@@ -32,7 +33,7 @@ window.CabinetState = (function () {
             jackpots: null,
             currentHandRank: null,
             roundDoubleUpAvailable: false,
-            takeHalfUsedThisRound: false,
+            takeHalfUsedThisStep: false,
             duDealerCard: null,
             duCardTrail: [],
             duSwitchesRemaining: 0,
@@ -142,6 +143,10 @@ window.CabinetState = (function () {
         return get();
     }
 
+    function setPresentationLocked(locked) {
+        return updatePresentation({ locked: Boolean(locked) });
+    }
+
     function updateLayout(nextLayout) {
         const cabinet = nextLayout || {};
         const zones = cabinet.zones || {};
@@ -186,6 +191,7 @@ window.CabinetState = (function () {
             walletBalance: typeof walletBalance !== 'undefined' ? _safeNumber(walletBalance, 0) : 0,
             reservedStake: typeof reservedStake !== 'undefined' ? reservedStake : 0,
             reservationId: typeof reservationId !== 'undefined' ? reservationId : null,
+            repeatStake: typeof repeatStake !== 'undefined' ? repeatStake : 0,
             reservationExpiresUtc: typeof reservationExpiresUtc !== 'undefined' ? reservationExpiresUtc : null,
             commandBusy: typeof _cabinetCommandBusy !== 'undefined' && (_cabinetCommandBusy || betRampRunning),
             currentBet: typeof currentBet !== 'undefined' ? _safeNumber(currentBet, 5000) : 5000,
@@ -195,7 +201,7 @@ window.CabinetState = (function () {
             jackpots: typeof jackpots !== 'undefined' ? jackpots : null,
             currentHandRank: typeof currentHandRank !== 'undefined' ? currentHandRank : null,
             roundDoubleUpAvailable: typeof roundDoubleUpAvailable !== 'undefined' ? Boolean(roundDoubleUpAvailable) : false,
-            takeHalfUsedThisRound: typeof takeHalfUsedThisRound !== 'undefined' ? Boolean(takeHalfUsedThisRound) : false,
+            takeHalfUsedThisStep: typeof takeHalfUsedThisStep !== 'undefined' ? Boolean(takeHalfUsedThisStep) : false,
             duDealerCard: typeof duDealerCard !== 'undefined' ? duDealerCard : null,
             duCardTrail: typeof duCardTrail !== 'undefined' && Array.isArray(duCardTrail) ? duCardTrail : [],
             duSwitchesRemaining: typeof duSwitchesRemaining !== 'undefined' ? _safeNumber(duSwitchesRemaining, 0) : 0,
@@ -220,7 +226,9 @@ window.CabinetState = (function () {
         return {
             machineClosed,
             canBet: !locked && !machineClosed && (machine.gameState === 'idle' || machine.gameState === 'doubleup'),
-            canDeal: !locked && !machineClosed && ((machine.gameState === 'idle' && Boolean(machine.reservationId) && machine.reservedStake > 0) || machine.gameState === 'hold'),
+            canDeal: !locked && !machineClosed
+                && (machine.gameState === 'hold' || (machine.gameState === 'idle'
+                    && ((Boolean(machine.reservationId) && machine.reservedStake > 0) || machine.repeatStake > 0))),
             // Allow holds during 'hold' phase, OR allow HOLD[0] during 'idle' for FH-rank adjustment
             // if the machine is armed (has taken a bet).
             canHold: (index) => {
@@ -236,7 +244,8 @@ window.CabinetState = (function () {
             canGuess: !locked && (machine.gameState === 'doubleup' || (machine.gameState === 'win' && machine.roundDoubleUpAvailable && machine.winAmount > 0)),
             canSwitch: !locked && machine.gameState === 'doubleup' && machine.duSwitchesRemaining > 0,
             canTakeScore: !locked && (machine.gameState === 'win' || machine.gameState === 'doubleup'),
-            canTakeHalf: !locked && (machine.gameState === 'win' || machine.gameState === 'doubleup') && !machine.takeHalfUsedThisRound,
+            canTakeHalf: !locked && (machine.gameState === 'win' || machine.gameState === 'doubleup')
+                && machine.winAmount > 1 && !machine.takeHalfUsedThisStep,
             canCashOut: !locked && machine.machineCanCashOut,
             shouldShowIdleOverlay: machine.gameState === 'idle' && machine.holdIndexes.length === 0 && !machine.duDealerCard
         };
@@ -248,6 +257,7 @@ window.CabinetState = (function () {
         subscribe,
         updateMachine,
         updatePresentation,
+        setPresentationLocked,
         updateLayout,
         syncFromRuntime,
         selectors

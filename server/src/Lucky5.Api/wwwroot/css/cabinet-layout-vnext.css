@@ -77,12 +77,6 @@
     display: none;
 }
 
-/* 15%-19%: Lucky5 label band */
-#lucky5-banner,
-[data-zone="label-band"] {
-    display: none !important;
-}
-
 /* 15%-45%: card stage */
 #card-area,
 [data-zone="card-stage"] {

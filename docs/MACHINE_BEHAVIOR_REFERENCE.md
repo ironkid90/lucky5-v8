@@ -322,10 +322,10 @@ All timing values are in `game-config.js` under `GAME_CONFIG.timing`. The cabine
 ### Double-Up
 | Phase | Duration | Notes |
 |-------|----------|-------|
-| Shuffle frame | 130ms | Card face cycle interval (visible reel spin) |
-| Reveal delay | 250ms | After server response before showing challenger |
-| Win hold | 900ms | Card visible before advancing trail (player sees the win) |
-| Lose reveal | 1500ms | Losing card visible before siphon starts |
+| Shuffle face | 8 ticks (133 ms) | Visible double-up reel cycle at 60 Hz |
+| Reveal delay | 15 ticks (250 ms) | After server response before showing challenger |
+| Win hold | 54 ticks (900 ms) | Card visible before advancing the trail |
+| Lose reveal | 90 ticks (1,500 ms) | Losing card visible before returning to idle |
 | Stagger per card | 120ms | On fresh DU pages |
 
 ### Win/Loss
