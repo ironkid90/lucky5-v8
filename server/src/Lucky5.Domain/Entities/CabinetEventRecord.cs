@@ -9,5 +9,6 @@ public sealed class CabinetEventRecord
     public long StateVersion { get; init; }
     public long SequenceNumber { get; init; }
     public string PayloadJson { get; init; } = "{}";
+    public DateTime? PublishedUtc { get; set; }
     public DateTime CreatedUtc { get; init; } = DateTime.UtcNow;
 }
