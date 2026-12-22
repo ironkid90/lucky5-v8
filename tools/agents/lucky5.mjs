@@ -5,18 +5,24 @@ import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { checkSkills } from './skills-check.mjs';
+import { resolveChromeFallback, resolveDotnetBinary, resolveNpmCommand, runEvidencePipeline } from './evidence.mjs';
 
 process.chdir(fileURLToPath(new URL('../../', import.meta.url)));
 const solution = 'server/Lucky5.sln';
 const tests = 'server/tests/Lucky5.Tests/Lucky5.Tests.csproj';
 const api = 'server/src/Lucky5.Api/Lucky5.Api.csproj';
 const pw = 'node_modules/@playwright/test/cli.js';
-const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+const dotnetBin = () => resolveDotnetBinary().binary;
 
-// Only constant npm arguments use the Windows command interpreter.
 function invoke(program, args, options = {}) {
+    if (program === 'npm') {
+        const npm = resolveNpmCommand();
+        return spawnSync(npm.program, [...npm.prefixArgs, ...args], {
+            shell: false, stdio: 'inherit', ...options,
+        });
+    }
     return spawnSync(program, args, {
-        shell: program === 'npm.cmd', stdio: 'inherit', ...options,
+        shell: false, stdio: 'inherit', ...options,
     });
 }
 
@@ -34,14 +40,16 @@ function version(program, args) {
 
 async function doctor() {
     const sdk = JSON.parse(readFileSync('global.json')).sdk;
+    const dotnet = resolveDotnetBinary();
     console.log('Checkout', version('git', ['rev-parse', '--short=12', 'HEAD']));
-    console.log('Node', process.version, '(tested major 24), npm', version(npm, ['--version']));
-    console.log('.NET selected', version('dotnet', ['--version']), '(requested', sdk.version, sdk.rollForward + ')');
+    console.log('Node', process.version, '(tested major 24), npm', version('npm', ['--version']));
+    console.log('.NET selected', dotnet.version, '(requested', sdk.version, sdk.rollForward + ')');
     let browser = 'run setup';
     if (existsSync('node_modules/playwright/package.json')) {
         const { chromium } = await import('playwright');
         const path = chromium.executablePath();
-        browser = existsSync(path) ? path : 'missing at ' + path;
+        const fallbackChrome = resolveChromeFallback();
+        browser = existsSync(path) ? path : (fallbackChrome ? `fallback: ${fallbackChrome}` : 'missing at ' + path);
     }
     console.log('Playwright Chromium', browser);
     for (const program of ['psql', 'redis-cli', 'adb', 'emulator']) {
@@ -50,20 +58,22 @@ async function doctor() {
 }
 
 function setup() {
-    run('dotnet', ['restore', solution]);
-    if (existsSync('.config/dotnet-tools.json')) run('dotnet', ['tool', 'restore']);
-    run(npm, ['ci', '--no-audit', '--no-fund'], {
+    const dotnet = dotnetBin();
+    run(dotnet, ['restore', solution]);
+    if (existsSync('.config/dotnet-tools.json')) run(dotnet, ['tool', 'restore']);
+    run('npm', ['ci', '--no-audit', '--no-fund'], {
         env: { ...process.env, PUPPETEER_SKIP_CHROMIUM_DOWNLOAD: '1' }
     });
     run(process.execPath, [pw, 'install', 'chromium']);
 }
 
 function verify() {
+    const dotnet = dotnetBin();
     checkSkills();
-    run('dotnet', ['build', solution]);
-    run(npm, ['test']);
-    run('dotnet', ['test', solution, '--no-build']);
-    run('dotnet', ['run', '--project', tests, '--no-build']);
+    run(dotnet, ['build', solution]);
+    run('npm', ['test']);
+    run(dotnet, ['test', solution, '--no-build']);
+    run(dotnet, ['run', '--project', tests, '--no-build']);
     console.log('Discover browser specs (execution is a separate gameplay check)');
     run(process.execPath, [pw, 'test', '--config', 'tools/agents/playwright.config.cjs', '--list']);
 }
@@ -73,8 +83,9 @@ async function start() {
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('PORT must be 1–65535');
     const probe = net.createServer();
     await new Promise((resolve, reject) => probe.once('error', reject).listen(port, () => probe.close(resolve)));
-    run('dotnet', ['build', api]);
-    const child = spawn('dotnet', ['run', '--no-build', '--no-launch-profile', '--project', api], {
+    const dotnet = dotnetBin();
+    run(dotnet, ['build', api]);
+    const child = spawn(dotnet, ['run', '--no-build', '--no-launch-profile', '--project', api], {
         stdio: 'inherit', env: { ...process.env, PORT: String(port), ASPNETCORE_ENVIRONMENT: 'Development' }
     });
     const finished = new Promise((resolve, reject) => {
@@ -113,7 +124,9 @@ try {
         case 'start': await start(); break;
         case 'verify': verify(); break;
         case 'skills-check': checkSkills(); break;
-        default: throw new Error('Use doctor, setup, start, verify, or skills-check');
+        case 'preflight': await runEvidencePipeline(['--mode', 'preflight', ...process.argv.slice(3)]); break;
+        case 'evidence': await runEvidencePipeline(['--mode', 'evidence', ...process.argv.slice(3)]); break;
+        default: throw new Error('Use doctor, setup, start, verify, skills-check, preflight, or evidence');
     }
 } catch (error) {
     console.error(error.code === 'EADDRINUSE' ? 'Port is in use. Choose another PORT or use the existing host.' : error.message);

@@ -252,6 +252,19 @@ app.MapHealthChecks("/health/live", new Microsoft.AspNetCore.Diagnostics.HealthC
 app.MapHealthChecks("/health/ready");
 app.MapHealthChecks("/health/simple");
 app.MapHealthChecks("/health/fallback");
+app.MapGet("/health/version", (HttpContext context) =>
+{
+    context.Response.Headers.CacheControl = "no-store";
+    var commitSha = Environment.GetEnvironmentVariable("RENDER_GIT_COMMIT")
+        ?? Environment.GetEnvironmentVariable("LUCKY5_GIT_SHA")
+        ?? Environment.GetEnvironmentVariable("GITHUB_SHA")
+        ?? "unknown";
+    return Results.Ok(new
+    {
+        commit_sha = commitSha,
+        server_time_utc = DateTime.UtcNow
+    });
+}).AllowAnonymous();
 
 app.MapFallbackToFile("index.html");
 
