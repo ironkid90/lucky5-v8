@@ -34,9 +34,14 @@ const launchOptions = !bundledChromiumExists && systemChromePath
     ? { executablePath: systemChromePath }
     : undefined;
 
+const prebuiltFixtureDll = resolve(__dirname, '../../server/tests/Lucky5.BrowserFixture/bin/Debug/net10.0/Lucky5.BrowserFixture.dll');
+
 function browserFixture(port) {
+    const cmd = existsSync(prebuiltFixtureDll)
+        ? `${dotnetCmd} "${prebuiltFixtureDll}" server/src/Lucky5.Api ${port}`
+        : `${dotnetCmd} run --project server/tests/Lucky5.BrowserFixture -- server/src/Lucky5.Api ${port}`;
     return {
-        command: `${dotnetCmd} run --project server/tests/Lucky5.BrowserFixture -- server/src/Lucky5.Api ${port}`,
+        command: cmd,
         cwd: resolve(__dirname, '../..'),
         url: `http://127.0.0.1:${port}/health/ready`,
         timeout: 120000
@@ -53,7 +58,8 @@ module.exports = defineConfig({
         { ...browserFixture(5079), env: { LUCKY5_BROWSER_ADVICE_FIXTURE: '1' } },
         { ...browserFixture(5080), env: { LUCKY5_BROWSER_TAKE_HALF_FIXTURE: '1' } },
         browserFixture(5081),
-        browserFixture(5082)
+        browserFixture(5082),
+        { ...browserFixture(5083), env: { LUCKY5_BROWSER_ADVICE_FIXTURE: '1' } }
     ] : undefined,
     use: {
         baseURL: url,
