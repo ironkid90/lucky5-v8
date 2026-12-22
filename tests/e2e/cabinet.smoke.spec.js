@@ -2015,3 +2015,200 @@ test.describe('TAKE HALF on each double-up step', () => {
         expect(errors).toEqual([]);
     });
 });
+
+test.describe('Milestone 1 synchronization and state reliability', () => {
+    test.skip(process.env.LUCKY5_BROWSER_FIXTURE !== '1', 'Requires the isolated sync browser fixture');
+    test.use({ baseURL: 'http://127.0.0.1:5081' });
+
+    test('reconciles two conflicting tabs across stale BET, DEAL, HOLD, and DRAW without duplicate debit', async ({ browser }) => {
+        test.setTimeout(90000);
+        const contextA = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+        const contextB = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+        // Prevent external Google Fonts requests from stalling local E2E runs.
+        await contextA.route(/fonts\.google|fonts\.gstatic/i, route => route.abort());
+        await contextB.route(/fonts\.google|fonts\.gstatic/i, route => route.abort());
+        const pageA = await contextA.newPage();
+        const pageB = await contextB.newPage();
+        const errors = [];
+        pageA.on('pageerror', error => errors.push(`A:${error.message}`));
+        pageB.on('pageerror', error => errors.push(`B:${error.message}`));
+
+        try {
+            // Suppress SignalR push on Tab B so Tab B deliberately holds a stale state version.
+            await pageB.routeWebSocket(/\/CarrePokerGameHub(?:\?|$)/i, ws => {
+                const server = ws.connectToServer();
+                server.onMessage(message => {
+                    if (typeof message !== 'string') return ws.send(message);
+                    const replies = message.split('\x1e').filter(frame => !/"type"\s*:\s*1[,}]/.test(frame)).join('\x1e');
+                    if (replies) ws.send(replies);
+                });
+            });
+
+            const fxA = cabinetFixture(pageA, 1, 20000);
+            const fxB = cabinetFixture(pageB, 1, 20000);
+
+            await fxA.signIn();
+            await fxA.openMachine(1);
+            await fxA.fundMachine(1, 20000);
+
+            // Open Tab B directly onto the same machine with the same authenticated user token.
+            const token = await pageA.evaluate(() => sessionStorage.getItem('lucky5_token'));
+            await pageB.goto('/');
+            await pageB.evaluate(t => {
+                sessionStorage.setItem('lucky5_token', t);
+                sessionStorage.setItem('lucky5_username', 'tester');
+                sessionStorage.setItem('lucky5_role', 'player');
+                sessionStorage.setItem('lucky5_machineId', '1');
+            }, token);
+            await pageB.reload();
+            await expect(pageB.locator('#game-screen.active')).toBeVisible();
+            await expect(pageB.locator('#credits span')).toHaveText('20,000');
+
+            // Tab A reserves BET and deals a hand -> state_version advances.
+            const betA = fxA.commandResponse('reserve_stake');
+            await pageA.locator('#btn-bet').click();
+            const betAReq = (await betA).request().postDataJSON();
+            expect(betAReq.cabinet_id).toBe(1);
+            expect(betAReq.session_id).toBeTruthy();
+            expect(betAReq.idempotency_key).toBeTruthy();
+            expect(typeof betAReq.expected_state_version).toBe('number');
+            expect(betAReq.round_id).toBeUndefined();
+
+            const dealA = fxA.commandResponse('deal');
+            await expect(pageA.locator('#btn-deal')).toBeEnabled();
+            await pageA.locator('#btn-deal').click();
+            const dealAData = (await (await dealA).json()).data;
+            expect(dealAData.status).toBe('accepted');
+            const activeRoundId = dealAData.snapshot.hand.round_id;
+            expect(activeRoundId).toBeTruthy();
+
+            // 1. Stale BET from Tab B -> HTTP 409 stale_state + authoritative snapshot; Tab B converges to active dealt hand!
+            const staleBetRes = fxB.commandResponse('reserve_stake');
+            await pageB.locator('#btn-bet').click();
+            const staleBet = await staleBetRes;
+            expect(staleBet.status()).toBe(409);
+            const stalePayload = (await staleBet.json()).data;
+            expect(stalePayload.accepted).toBe(false);
+            expect(stalePayload.status).toBe('stale_state');
+            expect(stalePayload.snapshot.hand.round_id).toBe(activeRoundId);
+
+            // Confirm Tab B did not stay stuck in idle: it rendered the 5 dealt cards and enabled HOLD buttons.
+            await expect(pageB.locator('#credits span')).toHaveText('17,500');
+            await expect(pageB.locator('.cab-hold[data-index="0"]')).toBeEnabled();
+            await expect(pageB.locator('#btn-deal')).toBeEnabled();
+
+            // 2. Tab A changes holds -> state_version advances; Tab B sends stale HOLD -> 409 + snapshot convergence.
+            await expect(pageA.locator('.cab-hold[data-index="0"]')).toBeEnabled({ timeout: 10000 });
+            const holdA = fxA.commandResponse('hold');
+            await pageA.locator('.cab-hold[data-index="0"]').click();
+            const holdAReq = (await holdA).request().postDataJSON();
+            expect(holdAReq.round_id).toBe(activeRoundId);
+            expect(holdAReq.cabinet_id).toBe(1);
+
+            const staleHoldRes = fxB.commandResponse('hold');
+            await pageB.locator('.cab-hold[data-index="1"]').click();
+            const staleHold = await staleHoldRes;
+            expect(staleHold.status()).toBe(409);
+            const staleHoldData = (await staleHold.json()).data;
+            expect(staleHoldData.status).toBe('stale_state');
+            expect(staleHoldData.snapshot.hand.round_id).toBe(activeRoundId);
+
+            // 3. Tab A completes DRAW -> round finishes; Tab B sends stale DRAW -> 409 + converges cleanly (never wedged in 'drawing'!).
+            await expect(pageA.locator('#btn-deal')).toBeEnabled({ timeout: 10000 });
+            const drawA = fxA.commandResponse('draw');
+            await pageA.locator('#btn-deal').click();
+            const drawAData = (await (await drawA).json()).data;
+            expect(drawAData.status).toBe('accepted');
+            const authoritativeAfterDraw = await fxA.readSnapshot(1);
+
+            // Tab B still thinks it is in 'hold' and clicks DEAL/DRAW -> must receive 409 stale_state and exit 'drawing' cleanly!
+            await expect(pageB.locator('#btn-deal')).toBeEnabled({ timeout: 10000 });
+            const staleDrawRes = fxB.commandResponse('draw');
+            await pageB.locator('#btn-deal').click();
+            const staleDraw = await staleDrawRes;
+            expect(staleDraw.status()).toBe(409);
+            const staleDrawData = (await staleDraw.json()).data;
+            expect(staleDrawData.status).toBe('stale_state');
+            expect(staleDrawData.snapshot).toBeTruthy();
+
+            // Verify Tab B converged out of 'drawing', matches server credits, and zero duplicate debit occurred.
+            const authoritative = await fxA.readSnapshot(1);
+            expect(authoritative.credits.machine_credits).toBe(authoritativeAfterDraw.credits.machine_credits);
+            await expect(pageB.locator('#credits span')).toHaveText(Number(authoritative.credits.machine_credits).toLocaleString());
+            expect(await pageB.evaluate(() => window.CabinetState.get().machine.gameState)).not.toBe('drawing');
+            expect(errors).toEqual([]);
+        } finally {
+            await contextA.close();
+            await contextB.close();
+        }
+    });
+
+    test('shows bounded retry state with visible manual RETRY button, reconciles on wake, and recovers on click', async ({ page }) => {
+        test.setTimeout(60000);
+        await page.route(/fonts\.google|fonts\.gstatic/i, route => route.abort());
+        const fx = cabinetFixture(page, 2, 10000);
+        const errors = [];
+        page.on('pageerror', error => errors.push(error.message));
+
+        await fx.signIn();
+        await fx.openMachine(2);
+        await fx.fundMachine(2, 10000);
+
+        // Simulate offline: verify explicit offline state, visible RETRY button, and no permanent spinner.
+        await page.evaluate(() => {
+            window.dispatchEvent(new Event('offline'));
+        });
+        const banner = page.locator('#network-error-banner');
+        const retryBtn = page.locator('#sync-retry-btn');
+        await expect(banner).toBeVisible();
+        await expect(banner).toHaveAttribute('data-sync-state', 'offline');
+        await expect(retryBtn).toBeVisible();
+        await expect(page.locator('#network-error-banner .sync-spinner')).toBeHidden();
+
+        // Block snapshot endpoint so automatic online reconcile fails and enters retrying with visible RETRY.
+        let failSnapshot = true;
+        await page.route('**/api/Game/machine/2/cabinet-snapshot', async route => {
+            if (failSnapshot) {
+                await route.abort('failed');
+                return;
+            }
+            await route.continue();
+        });
+        await page.evaluate(() => {
+            window.dispatchEvent(new Event('online'));
+        });
+        await expect(banner).toBeVisible();
+        await expect(banner).toHaveAttribute('data-sync-state', /retrying|offline/);
+        await expect(retryBtn).toBeVisible();
+
+        // Restore network and click the visible manual RETRY button -> authoritative snapshot reconciles cleanly.
+        failSnapshot = false;
+        const snapshotRecovered = page.waitForResponse(response =>
+            response.request().method() === 'GET'
+            && response.url().includes('/api/Game/machine/2/cabinet-snapshot')
+            && response.status() === 200);
+        await retryBtn.click();
+        await snapshotRecovered;
+        await expect(banner).toBeHidden();
+        expect(await page.evaluate(() => window.CabinetSyncState.getState().state)).toBe('ready');
+
+        // Simulate tab sleep -> wake (visibilitychange) and verify authoritative snapshot reconciliation runs.
+        const wakeSnapshot = page.waitForResponse(response =>
+            response.request().method() === 'GET'
+            && response.url().includes('/api/Game/machine/2/cabinet-snapshot')
+            && response.status() === 200);
+        await page.evaluate(() => {
+            Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+            document.dispatchEvent(new Event('visibilitychange'));
+        });
+        await page.waitForTimeout(1100);
+        await page.evaluate(() => {
+            Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+            document.dispatchEvent(new Event('visibilitychange'));
+        });
+        await wakeSnapshot;
+        await expect(banner).toBeHidden();
+        expect(await page.evaluate(() => window.CabinetSyncState.getState().state)).toBe('ready');
+        expect(errors).toEqual([]);
+    });
+});

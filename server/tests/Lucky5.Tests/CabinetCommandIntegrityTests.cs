@@ -17,6 +17,10 @@ public static class CabinetCommandIntegrityTests
         await StaleExpectedStateVersionRejectsBeforeMutationAsync(failures);
         await DoubleUpSwitchCommandsConsumeNextDealerAsync(failures);
         await JackpotRankChangeCommandUpdatesIdleFundedSessionAsync(failures);
+        await StaleBetDealHoldDrawReturnStructuredConflictWithAuthoritativeSnapshotAsync(failures);
+        await EnvelopeCabinetIdAndRoundIdAreValidatedAndHashedAsync(failures);
+        await TransientDatabaseConcurrencyRetryConvergesWithoutDuplicateDebitAsync(failures);
+        await ExhaustedConcurrencyRetryAndExpiredReservationReturnStructured409ConflictAsync(failures);
     }
 
     private static async Task CashInCommandUsesAuthoritativeDualWalletAndIsIdempotentAsync(List<string> failures)
@@ -430,6 +434,222 @@ public static class CabinetCommandIntegrityTests
         Assert(failures, "reservation DEAL retry returns identical round", retry.RoundId == dealt.RoundId && store.ActiveRounds.Count == 1);
     }
 
+    private static async Task StaleBetDealHoldDrawReturnStructuredConflictWithAuthoritativeSnapshotAsync(List<string> failures)
+    {
+        var store = new InMemoryDataStore();
+        var service = CreateService(store);
+        var userId = Guid.Parse("22000000-0000-0000-0000-000000000021");
+        SeedPlayer(store, userId, "cabinet-stale-matrix", walletBalance: 500_000m, credit: 0m);
+        var machine = store.Machines.Values.First(m => m.IsOpen);
+        await service.CashInAsync(userId, machine.Id, 100_000m, CancellationToken.None);
+        var session = GetSession(store, userId, machine.Id);
+        var initial = await service.GetCabinetSnapshotAsync(userId, machine.Id, CancellationToken.None);
+
+        // Tab A reserves stake -> version advances.
+        var tabAReserve = BuildCommand(Guid.NewGuid(), "reserve_stake", machine.Id, session.SessionId,
+            initial.StateVersion, Guid.NewGuid().ToString("N"),
+            new Dictionary<string, object?> { ["bet_amount"] = machine.MinBet },
+            cabinetId: machine.Id);
+        var reserved = await service.SubmitCabinetCommandAsync(userId, tabAReserve, CancellationToken.None);
+        Assert(failures, "Tab A reserve_stake succeeds", reserved.Accepted && reserved.Snapshot is not null);
+
+        // Tab B sends stale BET with old expected state version -> structured stale_state + snapshot.
+        var tabBStaleBet = BuildCommand(Guid.NewGuid(), "reserve_stake", machine.Id, session.SessionId,
+            initial.StateVersion, Guid.NewGuid().ToString("N"),
+            new Dictionary<string, object?> { ["bet_amount"] = machine.MinBet },
+            cabinetId: machine.Id);
+        var staleBet = await service.SubmitCabinetCommandAsync(userId, tabBStaleBet, CancellationToken.None);
+        Assert(failures, "Stale BET returns structured stale_state conflict with authoritative snapshot",
+            !staleBet.Accepted && staleBet.Status == "stale_state" && staleBet.Error?.Code == "STALE_STATE"
+            && staleBet.Snapshot is not null && staleBet.Snapshot.StateVersion == reserved.StateVersion);
+
+        // Tab A deals -> version advances and round begins.
+        var tabADeal = BuildCommand(Guid.NewGuid(), "deal", machine.Id, session.SessionId,
+            reserved.StateVersion, Guid.NewGuid().ToString("N"),
+            new Dictionary<string, object?> { ["bet_amount"] = machine.MinBet, ["reservation_id"] = session.ReservationId!.Value },
+            cabinetId: machine.Id);
+        var dealt = await service.SubmitCabinetCommandAsync(userId, tabADeal, CancellationToken.None);
+        var roundId = dealt.Snapshot?.Hand.RoundId ?? Guid.Empty;
+        Assert(failures, "Tab A DEAL succeeds and starts round", dealt.Accepted && roundId != Guid.Empty);
+
+        // Tab B tries stale DEAL with current version while round is active -> structured ROUND_CONFLICT + snapshot.
+        var staleDeal = await service.SubmitCabinetCommandAsync(userId, BuildCommand(
+            Guid.NewGuid(), "deal", machine.Id, session.SessionId,
+            dealt.StateVersion, Guid.NewGuid().ToString("N"),
+            new Dictionary<string, object?> { ["bet_amount"] = machine.MinBet },
+            cabinetId: machine.Id), CancellationToken.None);
+        Assert(failures, "DEAL while round is active returns structured stale_state ROUND_CONFLICT + snapshot",
+            !staleDeal.Accepted && staleDeal.Status == "stale_state" && staleDeal.Error?.Code == "ROUND_CONFLICT"
+            && staleDeal.Snapshot?.Hand.RoundId == roundId);
+
+        // Tab B sends HOLD with wrong round_id -> structured stale_state ROUND_CONFLICT + snapshot.
+        var staleHold = await service.SubmitCabinetCommandAsync(userId, BuildCommand(
+            Guid.NewGuid(), "hold", machine.Id, session.SessionId,
+            dealt.StateVersion, Guid.NewGuid().ToString("N"),
+            new Dictionary<string, object?> { ["round_id"] = Guid.NewGuid(), ["hold_indexes"] = new[] { 0, 1 } },
+            cabinetId: machine.Id,
+            roundId: Guid.NewGuid()), CancellationToken.None);
+        Assert(failures, "Stale HOLD targeting wrong round returns structured stale_state + snapshot",
+            !staleHold.Accepted && staleHold.Status == "stale_state" && staleHold.Error?.Code == "ROUND_CONFLICT"
+            && staleHold.Snapshot?.Hand.RoundId == roundId);
+
+        // Tab A draws -> round completes.
+        var tabADraw = await service.SubmitCabinetCommandAsync(userId, BuildCommand(
+            Guid.NewGuid(), "draw", machine.Id, session.SessionId,
+            dealt.StateVersion, Guid.NewGuid().ToString("N"),
+            new Dictionary<string, object?> { ["round_id"] = roundId, ["hold_indexes"] = new[] { 0, 1 } },
+            cabinetId: machine.Id,
+            roundId: roundId), CancellationToken.None);
+        Assert(failures, "Tab A DRAW succeeds", tabADraw.Accepted && tabADraw.Snapshot is not null);
+
+        // Tab B sends stale DRAW (even with updated version) -> structured stale_state + authoritative snapshot, no double debit.
+        var creditsAfterDraw = GetSession(store, userId, machine.Id).MachineCredits;
+        var staleDraw = await service.SubmitCabinetCommandAsync(userId, BuildCommand(
+            Guid.NewGuid(), "draw", machine.Id, session.SessionId,
+            tabADraw.StateVersion, Guid.NewGuid().ToString("N"),
+            new Dictionary<string, object?> { ["round_id"] = roundId, ["hold_indexes"] = new[] { 2, 3 } },
+            cabinetId: machine.Id,
+            roundId: roundId), CancellationToken.None);
+        Assert(failures, "Stale DRAW after completion returns structured stale_state conflict without double debit",
+            !staleDraw.Accepted && staleDraw.Status == "stale_state" && staleDraw.Error?.Code == "ROUND_CONFLICT"
+            && staleDraw.Snapshot is not null && GetSession(store, userId, machine.Id).MachineCredits == creditsAfterDraw);
+    }
+
+    private static async Task EnvelopeCabinetIdAndRoundIdAreValidatedAndHashedAsync(List<string> failures)
+    {
+        var store = new InMemoryDataStore();
+        var service = CreateService(store);
+        var userId = Guid.Parse("22000000-0000-0000-0000-000000000022");
+        SeedPlayer(store, userId, "cabinet-envelope", walletBalance: 500_000m, credit: 0m);
+        var machine = store.Machines.Values.First(m => m.IsOpen);
+        var session = await service.GetMachineSessionAsync(userId, machine.Id, CancellationToken.None);
+        var snapshot = await service.GetCabinetSnapshotAsync(userId, machine.Id, CancellationToken.None);
+
+        // Mismatched cabinet_id vs machine_id rejected before mutation.
+        var mismatchedCabinet = BuildCommand(Guid.NewGuid(), "cash_in", machine.Id, session.SessionId,
+            snapshot.StateVersion, Guid.NewGuid().ToString("N"),
+            new Dictionary<string, object?> { ["amount"] = 10_000m },
+            cabinetId: machine.Id + 99);
+        var rejected = await service.SubmitCabinetCommandAsync(userId, mismatchedCabinet, CancellationToken.None);
+        Assert(failures, "Mismatched cabinet_id and machine_id should be rejected as INVALID_CABINET_ID",
+            !rejected.Accepted && rejected.Error?.Code == "INVALID_CABINET_ID");
+
+        // Supplying cabinet_id without machine_id resolves seamlessly.
+        var viaCabinetId = BuildCommand(Guid.NewGuid(), "cash_in", 0, session.SessionId,
+            snapshot.StateVersion, Guid.NewGuid().ToString("N"),
+            new Dictionary<string, object?> { ["amount"] = 10_000m },
+            cabinetId: machine.Id);
+        var accepted = await service.SubmitCabinetCommandAsync(userId, viaCabinetId, CancellationToken.None);
+        Assert(failures, "Command carrying cabinet_id alias should resolve to machine_id and succeed",
+            accepted.Accepted && GetSession(store, userId, machine.Id).MachineCredits == 10_000m);
+    }
+
+    private static async Task TransientDatabaseConcurrencyRetryConvergesWithoutDuplicateDebitAsync(List<string> failures)
+    {
+        var store = new InMemoryDataStore();
+        var flakyAdapter = new FlakyConcurrencyStoreAdapter(store, failTimes: 2);
+        var service = new GameService(flakyAdapter, new DefaultEntropyGenerator(), new NullMachineStateCache(), new SpectatorTracker());
+        var userId = Guid.Parse("22000000-0000-0000-0000-000000000023");
+        SeedPlayer(store, userId, "cabinet-db-retry", walletBalance: 500_000m, credit: 0m);
+        var machine = store.Machines.Values.First(m => m.IsOpen);
+        var session = await service.GetMachineSessionAsync(userId, machine.Id, CancellationToken.None);
+        var snapshot = await service.GetCabinetSnapshotAsync(userId, machine.Id, CancellationToken.None);
+
+        flakyAdapter.ArmFailures();
+        var command = BuildCommand(Guid.NewGuid(), "cash_in", machine.Id, session.SessionId,
+            snapshot.StateVersion, Guid.NewGuid().ToString("N"),
+            new Dictionary<string, object?> { ["amount"] = 25_000m },
+            cabinetId: machine.Id);
+        var result = await service.SubmitCabinetCommandAsync(userId, command, CancellationToken.None);
+        Assert(failures, "Transient concurrent DB write failure should retry and converge with exactly one debit",
+            result.Accepted
+            && flakyAdapter.SimulatedFailures == 2
+            && GetSession(store, userId, machine.Id).MachineCredits == 25_000m
+            && store.Ledger.Count(row => row.UserId == userId) == 1);
+
+        // Replay same command ID after simulated crash/retry -> duplicate receipt, zero second debit.
+        var replay = await service.SubmitCabinetCommandAsync(userId, command, CancellationToken.None);
+        Assert(failures, "Replaying command after DB retry recovery returns duplicate with zero second debit",
+            replay.Accepted && replay.Status == "duplicate"
+            && GetSession(store, userId, machine.Id).MachineCredits == 25_000m
+            && store.Ledger.Count(row => row.UserId == userId) == 1);
+    }
+
+    private static async Task ExhaustedConcurrencyRetryAndExpiredReservationReturnStructured409ConflictAsync(List<string> failures)
+    {
+        // 1. Exhausted concurrent DB writes return structured stale_state CONCURRENT_WRITE_CONFLICT + snapshot (never 500).
+        var store = new InMemoryDataStore();
+        var flakyAdapter = new FlakyConcurrencyStoreAdapter(store, failTimes: 3);
+        var service = new GameService(flakyAdapter, new DefaultEntropyGenerator(), new NullMachineStateCache(), new SpectatorTracker());
+        var userId = Guid.Parse("22000000-0000-0000-0000-000000000024");
+        SeedPlayer(store, userId, "cabinet-db-exhausted", walletBalance: 500_000m, credit: 0m);
+        var machine = store.Machines.Values.First(m => m.IsOpen);
+        var session = await service.GetMachineSessionAsync(userId, machine.Id, CancellationToken.None);
+        var snapshot = await service.GetCabinetSnapshotAsync(userId, machine.Id, CancellationToken.None);
+
+        flakyAdapter.ArmFailures();
+        var exhausted = await service.SubmitCabinetCommandAsync(userId, BuildCommand(
+            Guid.NewGuid(), "cash_in", machine.Id, session.SessionId,
+            snapshot.StateVersion, Guid.NewGuid().ToString("N"),
+            new Dictionary<string, object?> { ["amount"] = 10_000m }, cabinetId: machine.Id), CancellationToken.None);
+        Assert(failures, "Exhausted concurrent write retries return structured stale_state CONCURRENT_WRITE_CONFLICT with snapshot",
+            !exhausted.Accepted && exhausted.Status == "stale_state"
+            && exhausted.Error?.Code == "CONCURRENT_WRITE_CONFLICT"
+            && exhausted.Snapshot is not null);
+
+        // 2. Expired reservation on DEAL returns structured stale_state RESERVATION_CONFLICT + released credits in snapshot.
+        var store2 = new InMemoryDataStore();
+        var service2 = CreateService(store2);
+        var user2 = Guid.Parse("22000000-0000-0000-0000-000000000025");
+        SeedPlayer(store2, user2, "cabinet-expired-res", walletBalance: 500_000m, credit: 0m);
+        var machine2 = store2.Machines.Values.First(m => m.IsOpen);
+        await service2.CashInAsync(user2, machine2.Id, 20_000m, CancellationToken.None);
+        var session2 = GetSession(store2, user2, machine2.Id);
+        var snap2 = await service2.GetCabinetSnapshotAsync(user2, machine2.Id, CancellationToken.None);
+        var reserved = await service2.SubmitCabinetCommandAsync(user2, BuildCommand(
+            Guid.NewGuid(), "reserve_stake", machine2.Id, session2.SessionId,
+            snap2.StateVersion, Guid.NewGuid().ToString("N"),
+            new Dictionary<string, object?> { ["bet_amount"] = machine2.MinBet }, cabinetId: machine2.Id), CancellationToken.None);
+        var expiredReservationId = session2.ReservationId!.Value;
+        session2.ReservationExpiresUtc = DateTime.UtcNow.AddSeconds(-5);
+        await new InMemoryDataStoreAdapter(store2).UpdateMachineSessionAsync(session2);
+
+        var staleDealCmd = BuildCommand(
+            Guid.NewGuid(), "deal", machine2.Id, session2.SessionId,
+            reserved.StateVersion, Guid.NewGuid().ToString("N"),
+            new Dictionary<string, object?> { ["bet_amount"] = machine2.MinBet, ["reservation_id"] = expiredReservationId },
+            cabinetId: machine2.Id);
+        var expiredDeal = await service2.SubmitCabinetCommandAsync(user2, staleDealCmd, CancellationToken.None);
+        Assert(failures, "Expired reservation DEAL returns structured stale_state RESERVATION_CONFLICT with refunded credits",
+            !expiredDeal.Accepted && expiredDeal.Status == "stale_state"
+            && expiredDeal.Error?.Code == "RESERVATION_CONFLICT"
+            && expiredDeal.Snapshot is not null
+            && expiredDeal.Snapshot.Credits.MachineCredits == "20000");
+
+        // 3. Replaying the same rejected stale command returns duplicate with RESERVATION_CONFLICT code (mapped to HTTP 409) and fresh snapshot.
+        var replayedStale = await service2.SubmitCabinetCommandAsync(user2, staleDealCmd, CancellationToken.None);
+        Assert(failures, "Replaying a rejected stale_state command returns duplicate rejection with conflict error code and fresh snapshot",
+            !replayedStale.Accepted && replayedStale.Status == "duplicate"
+            && replayedStale.Error?.Code == "RESERVATION_CONFLICT"
+            && replayedStale.Snapshot is not null);
+
+        // 4. Negative cabinet_id is rejected as INVALID_CABINET_ID and malformed reservation_id returns structured rejection (not 500).
+        var negativeCab = await service2.SubmitCabinetCommandAsync(user2, BuildCommand(
+            Guid.NewGuid(), "cash_in", machine2.Id, session2.SessionId,
+            replayedStale.StateVersion, Guid.NewGuid().ToString("N"),
+            new Dictionary<string, object?> { ["amount"] = 1000m }, cabinetId: -5), CancellationToken.None);
+        Assert(failures, "Negative cabinet_id must fail validation with INVALID_CABINET_ID",
+            !negativeCab.Accepted && negativeCab.Error?.Code == "INVALID_CABINET_ID");
+
+        var badRes = await service2.SubmitCabinetCommandAsync(user2, BuildCommand(
+            Guid.NewGuid(), "deal", machine2.Id, session2.SessionId,
+            replayedStale.StateVersion, Guid.NewGuid().ToString("N"),
+            new Dictionary<string, object?> { ["bet_amount"] = machine2.MinBet, ["reservation_id"] = "not-a-guid" },
+            cabinetId: machine2.Id), CancellationToken.None);
+        Assert(failures, "Malformed reservation_id must return structured rejected error instead of throwing 500",
+            !badRes.Accepted && badRes.Status == "rejected" && badRes.Snapshot is not null);
+    }
+
     private static CabinetCommandDto BuildCommand(
         Guid commandId,
         string type,
@@ -437,7 +657,9 @@ public static class CabinetCommandIntegrityTests
         Guid sessionId,
         long expectedStateVersion,
         string idempotencyKey,
-        IReadOnlyDictionary<string, object?> payload)
+        IReadOnlyDictionary<string, object?> payload,
+        int? cabinetId = null,
+        Guid? roundId = null)
         => new(
             MessageType: "cabinet_command",
             SchemaVersion: "cabinet.v1",
@@ -450,7 +672,9 @@ public static class CabinetCommandIntegrityTests
             ClientSequenceNumber: 1,
             SentAtUtc: DateTime.UtcNow,
             Payload: payload,
-            Timestamp: DateTime.UtcNow);
+            Timestamp: DateTime.UtcNow,
+            CabinetId: cabinetId,
+            RoundId: roundId);
 
     private static MachineSessionState GetSession(InMemoryDataStore store, Guid userId, int machineId)
         => store.MachineSessions.Values.First(session => session.UserId == userId && session.MachineId == machineId);
@@ -494,6 +718,29 @@ public static class CabinetCommandIntegrityTests
         public void SetMachineSession(Guid userId, int machineId, MachineSessionDto dto) { }
         public void InvalidateMachineSession(Guid userId, int machineId) { }
     }
+
+    private sealed class FlakyConcurrencyStoreAdapter(InMemoryDataStore store, int failTimes)
+        : InMemoryDataStoreAdapter(store), Lucky5.Application.Interfaces.IDataStore
+    {
+        private int _remainingFailures;
+        public int SimulatedFailures { get; private set; }
+        public void ArmFailures() => _remainingFailures = failTimes;
+
+        public bool IsConcurrentWrite(Exception exception) => exception is SimulatedConcurrencyException;
+
+        public Task<T> ExecuteAtomicallyAsync<T>(Func<Task<T>> operation, CancellationToken cancellationToken)
+        {
+            if (_remainingFailures > 0)
+            {
+                _remainingFailures--;
+                SimulatedFailures++;
+                throw new SimulatedConcurrencyException();
+            }
+            return operation();
+        }
+    }
+
+    private sealed class SimulatedConcurrencyException : Exception;
 
     private static void Assert(List<string> failures, string message, bool condition)
     {

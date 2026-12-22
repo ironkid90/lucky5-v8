@@ -199,6 +199,13 @@ function _discardDeferredServerSnapshot() {
 // Number of card-stage animations currently running (deal/draw choreography).
 let _stageAnimations = 0;
 let _dealPresentation = null;
+let _intentionalHubStop = false;
+
+const IN_ROUND_COMMAND_TYPES = new Set([
+    'hold', 'clear_holds', 'draw',
+    'double_up_start', 'double_up_guess', 'double_up_switch',
+    'swap_double_up_card', 'swap_challenger_card', 'take_half', 'take_score'
+]);
 
 // Deferred-snapshot sentinel for "server says machine went idle/closed" pushes
 // that arrive mid-animation (no round snapshot to build).
@@ -706,8 +713,15 @@ function resetGameRuntimeState({ clearSelection = false } = {}) {
         window.awardCollectionAction = null;
         if (window.CabinetState) CabinetState.setPresentationLocked(false);
     }
+    if (window.doubleUpRecovery?.timer) {
+        clearTimeout(window.doubleUpRecovery.timer);
+        window.doubleUpRecovery.timer = null;
+    }
     window.doubleUpRecovery?.controller.abort();
     window.doubleUpRecovery = null;
+    if (window.CabinetSyncState) {
+        window.CabinetSyncState.setState('ready');
+    }
     currentHandRank = null;
     holdIndexes.clear();
     cards = [];
@@ -879,9 +893,17 @@ async function submitCabinetCommand(commandType, payload, retryOnStale = false, 
     // Its receipt confirms the write, while the hand still needs a current snapshot.
     if (replayingHold) holdNeedsSnapshot = true;
     const id = pending?.command_id || crypto.randomUUID();
+    const normalizedCmd = String(commandType || '').toLowerCase();
+    const isInRoundCmd = (typeof IN_ROUND_COMMAND_TYPES !== 'undefined'
+        ? IN_ROUND_COMMAND_TYPES.has(normalizedCmd)
+        : ['hold', 'clear_holds', 'draw', 'double_up_start', 'double_up_guess', 'double_up_switch',
+            'swap_double_up_card', 'swap_challenger_card', 'take_half', 'take_score'].includes(normalizedCmd));
+    const envelopeRoundId = payload?.round_id || (isInRoundCmd && typeof roundId === 'string' && roundId ? roundId : null);
     const command = pending || {
         message_type: 'cabinet_command', schema_version: 'cabinet.v1', command_id: id,
         command_type: commandType, session_id: cabinetSessionId, machine_id: machineId,
+        cabinet_id: machineId,
+        ...(envelopeRoundId ? { round_id: envelopeRoundId } : {}),
         expected_state_version: clientStateVersion, idempotency_key: id,
         client_sequence_number: clientSequenceNumber + 1,
         sent_at_utc: new Date().toISOString(), payload
@@ -897,6 +919,9 @@ async function submitCabinetCommand(commandType, payload, retryOnStale = false, 
         savePendingCabinetCommand(null);
         if (!reconcileReplay && result.snapshot && (!includeResult || !result.accepted)) applyCabinetSnapshot(result.snapshot);
         if (!result.accepted) throw Object.assign(new Error(cabinetCommandFailureMessage({ data: result }, commandType + ' rejected')), { definitive: true, data: result });
+        if (window.CabinetSyncState && window.CabinetSyncState.getState().state !== 'ready') {
+            window.CabinetSyncState.setState('ready');
+        }
         // A replay can return a historical receipt. Use it as a version floor for the fresh read.
         if (includeResult || reconcileReplay) _noteAppliedStateVersion(result);
         return includeResult ? result : result.snapshot;
@@ -911,9 +936,15 @@ async function submitCabinetCommand(commandType, payload, retryOnStale = false, 
                 else applyCabinetSnapshot(rejection.snapshot);
             }
             const status = String(rejection?.status || rejection?.Status || '').toLowerCase();
-            if (retryOnStale && status === 'stale_state') {
+            const errCode = String(rejection?.error?.code || rejection?.Error?.Code || '').toUpperCase();
+            const isConflictRejection = status === 'stale_state' || status === 'conflict'
+                || ['STALE_STATE', 'ROUND_CONFLICT', 'RESERVATION_CONFLICT', 'SESSION_MISMATCH', 'CONCURRENT_WRITE_CONFLICT'].includes(errCode);
+            if (retryOnStale && isConflictRejection) {
                 retryStale = true;
             } else {
+                if (isConflictRejection && window.CabinetSyncState) {
+                    window.CabinetSyncState.setState('conflict', 'State refreshed from server', { manualRetry: false, autoClearMs: 1800 });
+                }
                 throw Object.assign(new Error(cabinetCommandFailureMessage(error, commandType + ' rejected')), {
                     data: rejection,
                     status: error.status,
@@ -975,7 +1006,7 @@ function receiveCabinetSnapshot(snapshot) {
 }
 
 async function cancelStakeReservation() {
-    if (_cabinetCommandBusy || _actionLock || gameState !== 'idle') return;
+    if (_cabinetCommandBusy || _actionLock || (gameState !== 'idle' && gameState !== 'sync-pending')) return;
     try {
         await recoverPendingCabinetCommand();
         await fetchAndRestoreFromSnapshot();
@@ -1164,6 +1195,9 @@ function isMachineClosedForUi() {
 async function fetchMachineSession(signal) {
     const session = await apiCall('GET', getMachineSessionPath(), undefined, signal);
     signal?.throwIfAborted();
+    if (session?.sessionId || session?.session_id) {
+        cabinetSessionId = session.sessionId || session.session_id;
+    }
     syncStakeReservation(session);
     syncMachineCreditsFromResponse(session);
     syncMachineSessionState(session);
@@ -1412,53 +1446,73 @@ function _registerStoreDomSubscriptions() {
     });
 }
 
-let _autoRetryTimer = null;
-let _autoRetryCount = 0;
+async function reconcileCabinetFromServer() {
+    if (!token) return true;
+    if (window.doubleUpRecovery) {
+        const recovery = window.doubleUpRecovery;
+        if (recovery.timer) {
+            clearTimeout(recovery.timer);
+            recovery.timer = null;
+        }
+        recovery.attempts = 0;
+        return await runSingleDoubleUpRecoveryAttempt(recovery);
+    }
+    if (!isHubConnected()) {
+        const connected = await setupSignalR({ manageBanner: false });
+        if (!connected) return false;
+    }
+    if (machineId > 0) {
+        if (!machineJoined) {
+            if (isSpectatorMode) await joinMachineAsSpectator(machineId);
+            else await joinMachine(machineId);
+        }
+        const restored = await fetchAndRestoreFromSnapshot();
+        // When an animation is mid-flight, receiveCabinetSnapshot defers the authoritative snapshot
+        // into _deferredCabinetSnapshot to flush safely on completion; treat that as reconciled.
+        if (!restored && !(_isPresentationBusy() && _deferredCabinetSnapshot)) return false;
+    }
+    return true;
+}
+
+if (window.CabinetSyncState && typeof window.CabinetSyncState.setDefaultRetryHandler === 'function') {
+    window.CabinetSyncState.setDefaultRetryHandler(reconcileCabinetFromServer);
+}
 
 function showNetworkErrorBanner(message, retryFn) {
-    // Smooth auto-sync overlay — no manual RETRY button.
-    // Auto-retries with exponential backoff, shows subtle syncing indicator.
+    lastNetworkError = message;
+    if (window.CabinetSyncState) {
+        const wrappedRetry = typeof retryFn === 'function'
+            ? async () => {
+                if (retryFn === setupSignalR) {
+                    return await reconcileCabinetFromServer();
+                }
+                const res = await retryFn();
+                if (res === false) return false;
+                return true;
+            }
+            : reconcileCabinetFromServer;
+        window.CabinetSyncState.scheduleRetry(wrappedRetry, message || 'Connection interrupted', { offline: !isOnline });
+        return;
+    }
     let banner = document.getElementById('network-error-banner');
     if (!banner) {
         banner = document.createElement('div');
         banner.id = 'network-error-banner';
         banner.className = 'network-error-banner';
-        banner.innerHTML = '<div class="sync-spinner"></div><span class="network-error-text"></span>';
-        document.getElementById('cabinet-viewport').appendChild(banner);
+        banner.innerHTML = '<span class="network-error-text"></span>';
+        (document.getElementById('cabinet-viewport') || document.body).appendChild(banner);
     }
-    banner.querySelector('.network-error-text').textContent = 'SYNCING...';
+    banner.querySelector('.network-error-text').textContent = message || 'OFFLINE';
     banner.style.display = 'flex';
-    lastNetworkError = message;
-
-    // Auto-retry with exponential backoff: 2s, 4s, 8s, 16s, max 30s
-    if (_autoRetryTimer) clearTimeout(_autoRetryTimer);
-    _autoRetryCount = 0;
-    const doRetry = async () => {
-        _autoRetryCount++;
-        const delay = Math.min(2000 * Math.pow(2, _autoRetryCount - 1), 30000);
-        console.log(`[AutoSync] Retry attempt ${_autoRetryCount}, next in ${delay}ms`);
-        try {
-            if (typeof retryFn === 'function') {
-                await retryFn();
-            }
-            // If retryFn succeeded (no throw), the banner will be hidden by onreconnected
-        } catch (e) {
-            console.warn('[AutoSync] Retry failed, will try again:', e.message);
-        }
-        _autoRetryTimer = setTimeout(doRetry, delay);
-    };
-    _autoRetryTimer = setTimeout(doRetry, 2000);
 }
 
 function hideNetworkErrorBanner() {
     const banner = document.getElementById('network-error-banner');
     if (banner) banner.style.display = 'none';
     lastNetworkError = null;
-    if (_autoRetryTimer) {
-        clearTimeout(_autoRetryTimer);
-        _autoRetryTimer = null;
+    if (window.CabinetSyncState) {
+        window.CabinetSyncState.setState('ready');
     }
-    _autoRetryCount = 0;
 }
 
 function showOfflineBanner() {
@@ -1995,14 +2049,19 @@ async function toggleHold(index) {
 
 function cycleJackpotRank() {
     if (cabinetInputsLocked() || !canAdjustJackpotRank()) return;
-    jackpotRank = jackpotRank >= 14 ? 2 : jackpotRank + 1;
-    apiCall('POST', GAME_CONFIG.api.jackpotRank, { machineId, rank: jackpotRank })
-        .then(jp => updateJackpotDisplay(jp))
-        .catch(() => {});
-    const elRank = $('#jp-fh-rank');
-    if (elRank) elRank.textContent = RANK_NAMES[jackpotRank] || 'A';
-    updateBonusHandText();
-    showIdleTitle(true);
+    const nextRank = jackpotRank >= 14 ? 2 : jackpotRank + 1;
+    submitCabinetCommand('jackpot_rank_change', { rank: nextRank }, true)
+        .then(snapshot => {
+            if (snapshot) receiveCabinetSnapshot(snapshot);
+            const elRank = $('#jp-fh-rank');
+            if (elRank) elRank.textContent = RANK_NAMES[jackpotRank] || 'A';
+            updateBonusHandText();
+            showIdleTitle(true);
+        })
+        .catch(error => {
+            if (error?.definitive && error?.data?.snapshot) receiveCabinetSnapshot(error.data.snapshot);
+            showMessage(error?.message || 'RANK CHANGE FAILED', 'lose');
+        });
 }
 
 function idleStakePrompt() {
@@ -2188,6 +2247,10 @@ async function doBet() {
         updateBonusHandText();
         showMessage('PRESS DEAL OR CANCEL');
     } catch (error) {
+        if (error.definitive && error.data?.snapshot) {
+            // Queue authoritative snapshot so finally() flushes full phase/round convergence once betRampRunning clears.
+            _deferredCabinetSnapshot = normalizeApiPayload(error.data.snapshot);
+        }
         showMessage(error.message, 'lose');
     } finally {
         betRampRunning = false;
@@ -2511,14 +2574,33 @@ async function doDeal() {
             });
         } catch (e) {
             if (!finishDealPresentation(presentation)) return;
-            gameState = 'idle';
-            try {
-                await fetchAndRestoreFromSnapshot();
-                if (e.definitive) showMessage(e.message, 'lose');
-            } catch (_) {
+            // Clear transitional 'dealing' state so _isPresentationBusy() does not block authoritative snapshot convergence.
+            gameState = 'sync-pending';
+            if (e.definitive && e.data?.snapshot) {
+                if (!receiveCabinetSnapshot(e.data.snapshot) && applyCabinetSnapshot(e.data.snapshot)) {
+                    const round = buildRoundSnapshotFromCabinetSnapshot(e.data.snapshot);
+                    if (round) restoreRoundFromSnapshot(round);
+                    else refreshIdleMachineState(e.message, 'lose');
+                }
                 showMessage(e.message, 'lose');
-                showIdleTitle();
-                updateIdleOverlayVisibility();
+            } else {
+                try {
+                    const restored = await fetchAndRestoreFromSnapshot();
+                    if (!restored) {
+                        showMessage('SYNC FAILED — PRESS RETRY', 'lose');
+                        if (typeof showNetworkErrorBanner === 'function') {
+                            showNetworkErrorBanner('DEAL SYNC FAILED', typeof reconcileCabinetFromServer === 'function' ? reconcileCabinetFromServer : () => fetchAndRestoreFromSnapshot());
+                        }
+                    } else if (e.definitive) {
+                        showMessage(e.message, 'lose');
+                    }
+                } catch (_) {
+                    // Do not invent idle client state when server state is unknown; keep cabinet locked until snapshot converges.
+                    showMessage(e.message, 'lose');
+                    if (typeof showNetworkErrorBanner === 'function') {
+                        showNetworkErrorBanner('DEAL SYNC FAILED', typeof reconcileCabinetFromServer === 'function' ? reconcileCabinetFromServer : () => fetchAndRestoreFromSnapshot());
+                    }
+                }
             }
             setButtonStates();
             _flushDeferredServerSnapshot();
@@ -2659,10 +2741,37 @@ async function doDeal() {
                 }
             });
         } catch (e) {
-            showMessage(e.message, 'lose');
-            gameState = 'idle';
+            // Release transitional 'drawing' state so _isPresentationBusy() never blocks authoritative snapshot recovery.
+            gameState = 'sync-pending';
             if (window.CabinetState) CabinetState.setPresentationLocked(false);
+            if (e.definitive && e.data?.snapshot) {
+                if (!receiveCabinetSnapshot(e.data.snapshot) && applyCabinetSnapshot(e.data.snapshot)) {
+                    const round = buildRoundSnapshotFromCabinetSnapshot(e.data.snapshot);
+                    if (round) restoreRoundFromSnapshot(round);
+                    else refreshIdleMachineState(e.message, 'lose');
+                }
+                showMessage(e.message, 'lose');
+            } else {
+                try {
+                    const restored = await fetchAndRestoreFromSnapshot();
+                    if (!restored) {
+                        showMessage('SYNC FAILED — PRESS RETRY', 'lose');
+                        if (typeof showNetworkErrorBanner === 'function') {
+                            showNetworkErrorBanner('DRAW SYNC FAILED', typeof reconcileCabinetFromServer === 'function' ? reconcileCabinetFromServer : () => fetchAndRestoreFromSnapshot());
+                        }
+                    } else if (e.definitive) {
+                        showMessage(e.message, 'lose');
+                    }
+                } catch (_) {
+                    // Never invent client state on failed draw sync; offer visible RETRY to pull authoritative snapshot.
+                    showMessage(e.message || 'SYNC FAILED - PRESS RETRY', 'lose');
+                    if (typeof showNetworkErrorBanner === 'function') {
+                        showNetworkErrorBanner('DRAW SYNC FAILED', typeof reconcileCabinetFromServer === 'function' ? reconcileCabinetFromServer : () => fetchAndRestoreFromSnapshot());
+                    }
+                }
+            }
             setButtonStates();
+            _flushDeferredServerSnapshot();
         }
     }
 }
@@ -3399,27 +3508,80 @@ function animateDrainToCredits(amount, startBalance, handRank = null, signal) {
     });
 }
 
-async function syncAfterDoubleUpAction(recovery) {
+async function runSingleDoubleUpRecoveryAttempt(recovery) {
     const { signal } = recovery.controller;
-    if (signal.aborted || window.doubleUpRecovery !== recovery) return;
+    if (signal.aborted || window.doubleUpRecovery !== recovery) return true;
     try {
         const attemptSignal = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
         recovery.request = recoverPendingCabinetCommand(attemptSignal);
         await recovery.request;
-        if (signal.aborted) return;
+        if (signal.aborted) return true;
         const snapshot = await fetchCabinetSnapshot(attemptSignal);
-        if (signal.aborted) return;
+        if (signal.aborted) return true;
         if (receiveCabinetSnapshot(snapshot)) {
             window.doubleUpRecovery = null;
+            if (window.CabinetSyncState) window.CabinetSyncState.setState('ready');
             setButtonStates();
-            return;
+            return true;
         }
     } catch (error) {
-        if (signal.aborted) return;
+        if (signal.aborted) return true;
         console.warn('Double-up sync failed:', error.message);
     }
+    return false;
+}
+
+async function syncAfterDoubleUpAction(recovery) {
+    const { signal } = recovery.controller;
+    if (signal.aborted || window.doubleUpRecovery !== recovery) return;
+    const maxAttempts = 4;
+    if (recovery.timer) {
+        clearTimeout(recovery.timer);
+        recovery.timer = null;
+    }
+    recovery.attempts = (recovery.attempts || 0) + 1;
+    const manualRetryHandler = async () => {
+        if (recovery.timer) {
+            clearTimeout(recovery.timer);
+            recovery.timer = null;
+        }
+        recovery.attempts = 0;
+        return await runSingleDoubleUpRecoveryAttempt(recovery);
+    };
+    if (window.CabinetSyncState) {
+        window.CabinetSyncState.setState('syncing', `Reconciling double-up (${recovery.attempts}/${maxAttempts})`, {
+            manualRetry: true,
+            retryFn: manualRetryHandler
+        });
+    }
+    if (await runSingleDoubleUpRecoveryAttempt(recovery)) {
+        return;
+    }
+    if (signal.aborted || window.doubleUpRecovery !== recovery) return;
+    if (recovery.attempts >= maxAttempts) {
+        showMessage('SYNC PAUSED — PRESS RETRY', 'lose');
+        if (window.CabinetSyncState) {
+            window.CabinetSyncState.scheduleRetry(manualRetryHandler, 'Could not reconcile double-up — tap RETRY', {
+                offline: true,
+                manualOnly: true
+            });
+        }
+        return;
+    }
+    const delay = window.CabinetSyncState
+        ? window.CabinetSyncState.computeRetryDelayMs(recovery.attempts, { baseDelayMs: 900, maxDelayMs: 4000 })
+        : 2000;
     showMessage('SYNCING CABINET...');
-    setTimeout(() => syncAfterDoubleUpAction(recovery), 2000);
+    if (window.CabinetSyncState) {
+        window.CabinetSyncState.setState('retrying', `Retrying (${recovery.attempts}/${maxAttempts})`, {
+            manualRetry: true,
+            retryFn: manualRetryHandler
+        });
+    }
+    recovery.timer = setTimeout(() => {
+        recovery.timer = null;
+        syncAfterDoubleUpAction(recovery);
+    }, delay);
 }
 
 async function mainTakeScore() {
@@ -3601,28 +3763,38 @@ function clearToken() {
     updateLobbyUsername();
 }
 
-async function setupSignalR() {
-    if (!token) return;
+async function setupSignalR(options = {}) {
+    const manageBanner = options.manageBanner !== false;
+    if (!token) return false;
     if (typeof signalR === 'undefined' || !signalR?.HubConnectionBuilder) {
         console.warn('SignalR client unavailable; continuing without realtime machine sync.');
         hubConnection = null;
         machineJoined = false;
-        return;
+        return false;
     }
     if (hubConnection) {
-        try { await hubConnection.stop(); } catch (_) {}
+        const previous = hubConnection;
+        hubConnection = null;
+        _intentionalHubStop = true;
+        try { await previous.stop(); } catch (_) {}
+        finally { _intentionalHubStop = false; }
     }
-    hubConnection = new signalR.HubConnectionBuilder()
+    if (manageBanner && window.CabinetSyncState) {
+        window.CabinetSyncState.setState('connecting', 'Connecting to cabinet');
+    }
+    const nextConnection = new signalR.HubConnectionBuilder()
         .withUrl(`${API}/CarrePokerGameHub`, { accessTokenFactory: () => token })
         .withAutomaticReconnect({
             nextRetryDelayInMilliseconds: retryContext => {
-                // Exponential backoff: 0, 2s, 5s, 10s, 30s, 30s...
-                var delays = [0, 2000, 5000, 10000, 30000];
-                var idx = Math.min(retryContext.previousRetryCount, delays.length - 1);
-                return delays[idx];
+                // Bounded automatic reconnect (4 attempts) with jitter before handing off to manual RETRY.
+                if (retryContext.previousRetryCount >= 4) return null;
+                return window.CabinetSyncState
+                    ? window.CabinetSyncState.computeRetryDelayMs(retryContext.previousRetryCount + 1, { baseDelayMs: 1000, maxDelayMs: 12000 })
+                    : [1000, 2000, 5000, 10000][retryContext.previousRetryCount];
             }
         })
         .build();
+    hubConnection = nextConnection;
 
     hubConnection.on('MachineStateUpdated', snapshot => {
         const version = readCabinetField(snapshot, 'stateVersion', 'state_version');
@@ -3650,8 +3822,24 @@ async function setupSignalR() {
         }
     });
 
+    const handleCabinetReplay = replay => {
+        const snap = replay?.snapshot || replay?.Snapshot;
+        if (snap) {
+            receiveCabinetSnapshot(snap);
+            return;
+        }
+        const events = replay?.events || replay?.Events;
+        if (Array.isArray(events) && events.length > 0) {
+            const latestEvent = events[events.length - 1];
+            const eventSnap = latestEvent?.payload?.snapshot || latestEvent?.Payload?.snapshot;
+            if (eventSnap) receiveCabinetSnapshot(eventSnap);
+        }
+    };
+    // Subscribe to both canonical hub event names and legacy aliases.
+    hubConnection.on('CabinetSnapshot', receiveCabinetSnapshot);
+    hubConnection.on('CabinetReplay', handleCabinetReplay);
     hubConnection.on('CabinetSnapshotEvent', receiveCabinetSnapshot);
-    hubConnection.on('CabinetReplayEvent', replay => receiveCabinetSnapshot(replay?.snapshot || replay?.Snapshot));
+    hubConnection.on('CabinetReplayEvent', handleCabinetReplay);
 
     hubConnection.on('Error', (err) => {
         console.error('SignalR error:', err);
@@ -3690,12 +3878,17 @@ async function setupSignalR() {
 
     hubConnection.onreconnecting((error) => {
         console.warn('[SignalR] Reconnecting...', error ? error.message : '');
+        if (window.CabinetSyncState) {
+            window.CabinetSyncState.setState('retrying', 'Reconnecting to server...', { manualRetry: true });
+        }
         showMessage('RECONNECTING...');
     });
 
     hubConnection.onreconnected(async () => {
         console.log('[SignalR] Reconnected successfully.');
-        hideNetworkErrorBanner();
+        if (window.CabinetSyncState) {
+            window.CabinetSyncState.setState('syncing', 'Reconciling cabinet state');
+        }
         if (machineId > 0) {
             try {
                 if (isSpectatorMode) {
@@ -3708,6 +3901,7 @@ async function setupSignalR() {
                     await invokeHub('ReconnectSync', machineId, clientStateVersion, clientSequenceNumber);
                     await fetchAndRestoreFromSnapshot();
                 }
+                hideNetworkErrorBanner();
             } catch (err) {
                 console.error('ReconnectSync failed, falling back to snapshot restore:', err);
                 try {
@@ -3725,8 +3919,13 @@ async function setupSignalR() {
                         exitDoubleUp();
                         refreshIdleMachineState('SESSION RECOVERED', 'win');
                     }
-                } catch (_) {}
+                    hideNetworkErrorBanner();
+                } catch (_) {
+                    showNetworkErrorBanner('RECONCILE FAILED — TAP RETRY', () => fetchAndRestoreFromSnapshot());
+                }
             }
+        } else {
+            hideNetworkErrorBanner();
         }
         startHeartbeat();
         if (gameState === 'idle') {
@@ -3735,22 +3934,32 @@ async function setupSignalR() {
     });
 
     hubConnection.onclose((error) => {
+        if (_intentionalHubStop || hubConnection !== nextConnection || !token) {
+            return;
+        }
         console.error('[SignalR] Connection closed permanently:', error ? error.message : 'unknown');
         hubConnection = null;
         machineJoined = false;
         stopHeartbeat();
-        showNetworkErrorBanner('CONNECTION LOST — Click RETRY to reconnect', setupSignalR);
+        showNetworkErrorBanner('CONNECTION LOST — Click RETRY to reconnect', reconcileCabinetFromServer);
     });
 
     try {
         await hubConnection.start();
+        if (manageBanner && window.CabinetSyncState) window.CabinetSyncState.setState('ready');
         startHeartbeat();
+        return true;
     } catch (e) {
         console.error('SignalR connection failed:', e);
         machineJoined = false;
-        try { await hubConnection.stop(); } catch (_) {}
-        hubConnection = null;
-        showNetworkErrorBanner('SIGNALR CONNECTION FAILED — Click RETRY', setupSignalR);
+        _intentionalHubStop = true;
+        try { await nextConnection.stop(); } catch (_) {}
+        finally { _intentionalHubStop = false; }
+        if (hubConnection === nextConnection) hubConnection = null;
+        if (manageBanner) {
+            showNetworkErrorBanner('SIGNALR CONNECTION FAILED — Click RETRY', reconcileCabinetFromServer);
+        }
+        return false;
     }
 }
 
@@ -3800,10 +4009,15 @@ async function joinMachineAsSpectator(id) {
 async function leaveMachine(id) {
     const collection = window.awardCollectionAction ?? window.doubleUpRecovery;
     if (collection) {
+        if (collection.timer) {
+            clearTimeout(collection.timer);
+            collection.timer = null;
+        }
         // Finish the outgoing request's local bookkeeping under its original machine key.
         // An aborted request leaves its unconfirmed command stored for the next visit.
         collection.controller.abort();
         await collection.request?.catch(() => {});
+        if (window.CabinetSyncState) window.CabinetSyncState.setState('ready');
     } else {
         await fetchAndRestoreFromSnapshot();
         if (gameState === 'idle' && reservationId) {
@@ -3834,9 +4048,13 @@ async function doLogout() {
         }
     }
     if (hubConnection) {
-        try { await hubConnection.stop(); } catch (_) {}
+        const active = hubConnection;
         hubConnection = null;
+        _intentionalHubStop = true;
+        try { await active.stop(); } catch (_) {}
+        finally { _intentionalHubStop = false; }
     }
+    stopHeartbeat();
     setMenuPanelOpen(false);
     clearToken();
     resetGameRuntimeState({ clearSelection: true });
@@ -5393,8 +5611,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             const yes = await customConfirm('RESET MACHINE', 'Reset machine state only? Active rounds must be empty.');
             if (!yes) return;
             try {
-                await apiCall('POST', getPlayerMachineResetPath());
-                await fetchMachineSession();
+                const snapshot = await submitCabinetCommand('reset_machine', {}, true);
+                if (snapshot) receiveCabinetSnapshot(snapshot);
                 setMenuPanelOpen(false);
                 showMessage('MACHINE RESET COMPLETE', 'win');
                 refreshIdleMachineState('MACHINE RESET COMPLETE', 'win');
@@ -5540,14 +5758,55 @@ window.addEventListener('resize', scaleCabinet);
 window.addEventListener('online', () => {
     isOnline = true;
     hideOfflineBanner();
+    if (window.CabinetSyncState) {
+        window.CabinetSyncState.setState('syncing', 'Back online — reconciling');
+    }
     showMessage('RECONNECTED');
-    if (!isHubConnected() && token) {
-        setupSignalR().catch(() => {});
+    if (token) {
+        (async () => {
+            try {
+                const ok = await reconcileCabinetFromServer();
+                if (ok) hideNetworkErrorBanner();
+                else showNetworkErrorBanner('RECONCILE FAILED', reconcileCabinetFromServer);
+            } catch (_) {
+                showNetworkErrorBanner('RECONCILE FAILED', reconcileCabinetFromServer);
+            }
+        })();
     }
 });
 
 window.addEventListener('offline', () => {
     isOnline = false;
     showOfflineBanner();
+    if (window.CabinetSyncState) {
+        window.CabinetSyncState.setState('offline', 'Waiting for connection', { manualRetry: true });
+    }
 });
 
+let _lastVisibilityHiddenAt = 0;
+if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') {
+            _lastVisibilityHiddenAt = Date.now();
+            return;
+        }
+        if (document.visibilityState !== 'visible' || !token || machineId <= 0 || !isOnline) return;
+        const sleptMs = _lastVisibilityHiddenAt > 0 ? Date.now() - _lastVisibilityHiddenAt : 0;
+        _lastVisibilityHiddenAt = 0;
+        // Reconcile whenever a tab wakes up after sleep or disconnected hub.
+        if (sleptMs >= 1000 || !isHubConnected()) {
+            (async () => {
+                try {
+                    if (window.CabinetSyncState) {
+                        window.CabinetSyncState.setState('syncing', 'Syncing after wake');
+                    }
+                    const ok = await reconcileCabinetFromServer();
+                    if (ok) hideNetworkErrorBanner();
+                    else showNetworkErrorBanner('WAKE SYNC FAILED', reconcileCabinetFromServer);
+                } catch (_) {
+                    showNetworkErrorBanner('WAKE SYNC FAILED', reconcileCabinetFromServer);
+                }
+            })();
+        }
+    });
+}
