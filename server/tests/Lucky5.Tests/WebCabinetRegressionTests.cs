@@ -118,6 +118,12 @@ public static class WebCabinetRegressionTests
                 && gameControllerCs.Contains("SwitchDealerAsync", StringComparison.Ordinal)
                 && gameControllerCs.Contains("TakeHalfAsync", StringComparison.Ordinal)
                 && gameControllerCs.Contains("CashoutDoubleUpAsync", StringComparison.Ordinal));
+
+        Assert(
+            failures,
+            "The ASP.NET host should expose a secret-free /health/version endpoint reporting the deployed commit SHA.",
+            program.Contains("app.MapGet(\"/health/version\"", StringComparison.Ordinal)
+                && program.Contains("RENDER_GIT_COMMIT", StringComparison.Ordinal));
     }
 
     private static string ResolveRepoFilePath(params string[] segments)

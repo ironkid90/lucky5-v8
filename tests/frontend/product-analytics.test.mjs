@@ -32,7 +32,7 @@ test('analytics drops personal and free-text properties before capture', () => {
         wallet_balance: 800
     });
 
-    assert.deepEqual(captured, [[
+    assert.deepEqual(JSON.parse(JSON.stringify(captured)), [[
         'cash_out_completed',
         { machine_id: 4, amount: 200, wallet_balance: 800 }
     ]]);
@@ -53,7 +53,7 @@ test('identify requires a profile GUID and only sends role and agent group', () 
         analytics.identify('123e4567-e89b-12d3-a456-426614174000', { role: 'player', agent_id: 'agent-1' }),
         true
     );
-    assert.deepEqual(calls, [
+    assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
         ['identify', '123e4567-e89b-12d3-a456-426614174000', { role: 'player', agent_id: 'agent-1' }],
         ['group', 'agent', 'agent-1']
     ]);

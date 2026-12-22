@@ -1,12 +1,42 @@
 const { defineConfig } = require('@playwright/test');
-const { resolve } = require('node:path');
+const { existsSync } = require('node:fs');
+const { homedir } = require('node:os');
+const { join, resolve } = require('node:path');
+const { chromium } = require('playwright');
 
 const fixture = process.env.LUCKY5_BROWSER_FIXTURE === '1';
 const url = fixture ? 'http://127.0.0.1:5070' : process.env.LUCKY5_URL || 'http://127.0.0.1:5051';
+const exeName = process.platform === 'win32' ? 'dotnet.exe' : 'dotnet';
+const homeDotnet = join(homedir(), '.dotnet', exeName);
+const envRootDotnet = process.env.DOTNET_ROOT ? join(process.env.DOTNET_ROOT, exeName) : '';
+function quoteExecutable(value) {
+    if (/[\r\n"&|;<>`$()]/.test(value)) {
+        throw new Error('Unsafe character in dotnet executable path');
+    }
+    return /\s/.test(value) ? `"${value}"` : value;
+}
+const rawDotnet = process.env.LUCKY5_DOTNET
+    || (envRootDotnet && existsSync(envRootDotnet) ? envRootDotnet : '')
+    || (existsSync(homeDotnet) ? homeDotnet : 'dotnet');
+const dotnetCmd = quoteExecutable(rawDotnet);
+const bundledChromiumExists = (() => {
+    try { return existsSync(chromium.executablePath()); } catch (_) { return false; }
+})();
+const fallbackCandidates = process.platform === 'win32'
+    ? ['C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe']
+    : process.platform === 'darwin'
+        ? ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge']
+        : ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome'];
+const systemChromePath = (process.env.LUCKY5_CHROME_PATH && existsSync(process.env.LUCKY5_CHROME_PATH))
+    ? process.env.LUCKY5_CHROME_PATH
+    : fallbackCandidates.find((candidate) => existsSync(candidate));
+const launchOptions = !bundledChromiumExists && systemChromePath
+    ? { executablePath: systemChromePath }
+    : undefined;
 
 function browserFixture(port) {
     return {
-        command: `dotnet run --project server/tests/Lucky5.BrowserFixture -- server/src/Lucky5.Api ${port}`,
+        command: `${dotnetCmd} run --project server/tests/Lucky5.BrowserFixture -- server/src/Lucky5.Api ${port}`,
         cwd: resolve(__dirname, '../..'),
         url: `http://127.0.0.1:${port}/health/ready`,
         timeout: 120000
@@ -26,6 +56,7 @@ module.exports = defineConfig({
     use: {
         baseURL: url,
         trace: 'retain-on-failure',
-        screenshot: 'only-on-failure'
+        screenshot: 'only-on-failure',
+        ...(launchOptions ? { launchOptions } : {})
     }
 });

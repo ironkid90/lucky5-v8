@@ -18,6 +18,7 @@ public sealed class AuditLoggingMiddleware
         "/api/config/rules",
         "/health/live",
         "/health/ready",
+        "/health/version",
         "/swagger",
         "/favicon.ico"
     };
