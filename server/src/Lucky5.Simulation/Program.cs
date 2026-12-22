@@ -18,6 +18,17 @@ if (args is ["--measure-service-rtp", .. var measurementArgs])
     return;
 }
 
+if (args is ["--benchmark-10m", .. var benchArgs])
+{
+    try { await Benchmark10MRunner.RunAsync(benchArgs); }
+    catch (ArgumentException error)
+    {
+        Console.Error.WriteLine(error.Message);
+        Environment.ExitCode = 2;
+    }
+    return;
+}
+
 // Parse command line arguments
 var rounds = 10_000;
 var minRtp = 0.78m;

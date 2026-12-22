@@ -1,3 +1,4 @@
+using Lucky5.Domain.Game.CleanRoom;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
 
@@ -36,13 +37,33 @@ public class ConfigController(IConfiguration configuration) : ControllerBase
     [HttpGet("rules")]
     public IActionResult GetGameRules()
     {
+        var profile = MachineProfileRegistry.Active;
         var rules = new
         {
             maxStake = configuration.GetValue<int>("Game:MaxStake", 50000),
             minStake = configuration.GetValue<int>("Game:MinStake", 100),
             animationPaceMs = configuration.GetValue<int>("Game:AnimationPaceMs", 150),
             doubleUpMaxConsecutive = configuration.GetValue<int>("Game:DoubleUpMaxConsecutive", 5),
-            rtpTarget = configuration.GetValue<string>("Game:RtpTarget", "96.5")
+            rtpTarget = configuration.GetValue<string>("Game:RtpTarget", "80.0"),
+            benchmarkProfile = new
+            {
+                profileId = profile.ProfileId,
+                profileVersion = profile.Version,
+                profileSha256 = profile.ProfileSha256,
+                rngVersion = profile.Rng.VersionId,
+                paytableVersion = profile.PaytableVersion,
+                bonusRuleVersion = profile.BonusRules.VersionId,
+                playerHistoryTuningAllowed = profile.Rng.PlayerHistoryTuningAllowed,
+                syntheticNearMissAllowed = profile.Rng.SyntheticNearMissAllowed,
+                approvedBy = profile.Governance.ApprovedBy,
+                rollbackFromVersion = profile.Governance.RollbackFromVersion
+            },
+            liveRuntimePolicy = new
+            {
+                engineMode = "legacy-machine-policy",
+                fixedRngBenchmarkCutoverPending = true,
+                note = "Live GameService retains baseline MachinePolicy until explicit admin cutover to a frozen fixed-RNG profile."
+            }
         };
 
         return Ok(new { configured = true, rules });

@@ -66,7 +66,11 @@ window.CabinetAudio = (function () {
         cashOut:        { src: '/assets/audio/win-medium.wav',     volume: 0.30, priority: 'normal' },
 
         // Bonus claim
-        bonusClaim:     { src: '/assets/audio/win-big.wav',        volume: 0.40, priority: 'high'   }
+        bonusClaim:     { src: '/assets/audio/win-big.wav',        volume: 0.40, priority: 'high'   },
+
+        // Honest post-settlement close-call & reveal anticipation cues
+        'close-call':   { src: '/assets/audio/du-reveal.wav',      volume: 0.22, priority: 'low'    },
+        anticipation:   { src: '/assets/audio/du-shuffle.wav',     volume: 0.18, priority: 'low'    }
     });
 
     function _getEventMap() {
