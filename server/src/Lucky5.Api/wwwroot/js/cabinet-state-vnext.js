@@ -30,6 +30,10 @@ window.CabinetState = (function () {
             winAmount: 0,
             cards: [],
             holdIndexes: [],
+            advisedHolds: [],
+            userSelectedHolds: null,
+            effectiveHolds: [],
+            manualBetReason: '',
             jackpots: null,
             currentHandRank: null,
             roundDoubleUpAvailable: false,
@@ -83,6 +87,9 @@ window.CabinetState = (function () {
                 ...store.machine,
                 cards: Array.isArray(store.machine.cards) ? store.machine.cards.map((c) => c ? { ...c } : c) : [],
                 holdIndexes: [...store.machine.holdIndexes],
+                advisedHolds: Array.isArray(store.machine.advisedHolds) ? [...store.machine.advisedHolds] : [],
+                userSelectedHolds: Array.isArray(store.machine.userSelectedHolds) ? [...store.machine.userSelectedHolds] : null,
+                effectiveHolds: Array.isArray(store.machine.effectiveHolds) ? [...store.machine.effectiveHolds] : [],
                 jackpots: store.machine.jackpots ? { ...store.machine.jackpots } : null,
                 duDealerCard: store.machine.duDealerCard ? { ...store.machine.duDealerCard } : null,
                 duCardTrail: Array.isArray(store.machine.duCardTrail)
@@ -198,6 +205,29 @@ window.CabinetState = (function () {
             winAmount: typeof winAmount !== 'undefined' ? _safeNumber(winAmount, 0) : 0,
             cards: typeof cards !== 'undefined' && Array.isArray(cards) ? cards : [],
             holdIndexes: typeof holdIndexes !== 'undefined' && holdIndexes ? Array.from(holdIndexes) : [],
+            advisedHolds: window.CabinetCommandState?.holds ? window.CabinetCommandState.holds.getState().advisedHolds : [],
+            userSelectedHolds: window.CabinetCommandState?.holds ? window.CabinetCommandState.holds.getState().userSelectedHolds : null,
+            effectiveHolds: window.CabinetCommandState?.holds
+                ? window.CabinetCommandState.holds.getEffectiveHolds()
+                : (typeof holdIndexes !== 'undefined' && holdIndexes ? Array.from(holdIndexes) : []),
+            manualBetReason: window.CabinetCommandState?.explainManualBetRequirement
+                ? (() => {
+                    const activeMachine = typeof machines !== 'undefined' && Array.isArray(machines)
+                        ? machines.find(m => m.id === (typeof machineId !== 'undefined' ? _safeNumber(machineId, 0) : 0))
+                        : null;
+                    const bal = typeof balance !== 'undefined' ? _safeNumber(balance, 0) : 0;
+                    const closeLimit = activeMachine?.closeThreshold || window.GAME_CONFIG?.rules?.machineCreditLimit || 40000000;
+                    return window.CabinetCommandState.explainManualBetRequirement({
+                        balance: bal,
+                        reservedStake: typeof reservedStake !== 'undefined' ? reservedStake : 0,
+                        reservationId: typeof reservationId !== 'undefined' ? reservationId : null,
+                        repeatStake: typeof repeatStake !== 'undefined' ? repeatStake : 0,
+                        lastPlayedStake: typeof lastPlayedStake !== 'undefined' ? lastPlayedStake : 0,
+                        minBet: activeMachine?.minBet || 0,
+                        machineClosed: (typeof machineSessionClosed !== 'undefined' && Boolean(machineSessionClosed)) || bal >= closeLimit
+                    }).message;
+                })()
+                : '',
             jackpots: typeof jackpots !== 'undefined' ? jackpots : null,
             currentHandRank: typeof currentHandRank !== 'undefined' ? currentHandRank : null,
             roundDoubleUpAvailable: typeof roundDoubleUpAvailable !== 'undefined' ? Boolean(roundDoubleUpAvailable) : false,

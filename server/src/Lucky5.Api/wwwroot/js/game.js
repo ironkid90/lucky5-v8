@@ -94,6 +94,8 @@ let machineId = Number.parseInt(sessionStorage.getItem('lucky5_machineId') || '0
 let roundId = null;
 let cards = [];
 let holdIndexes = new Set();
+let advisedHolds = [];
+let userSelectedHolds = null;
 let gameState = 'idle';
 let winAmount = 0;
 let machines = [];
@@ -142,6 +144,7 @@ let clientSequenceNumber = 0;
 let isSpectatorMode = false;
 let cabinetModalOpen = false;
 let cabinetDeparturePending = false;
+let _initializingCabinet = false;
 let heartbeatInterval = null;
 let lastNetworkError = null;
 let isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
@@ -747,6 +750,10 @@ function resetGameRuntimeState({ clearSelection = false } = {}) {
     }
     currentHandRank = null;
     holdIndexes.clear();
+    advisedHolds = [];
+    userSelectedHolds = null;
+    window.CabinetCommandState?.holds?.reset();
+    window.CabinetCommandState?.commands?.clearInMemory();
     cards = [];
     gameState = 'idle';
     jackpotRankArmed = false;
@@ -879,16 +886,32 @@ function syncStakeReservation(source) {
 }
 
 function pendingCommandStorageKey() {
-    return `lucky5_command:${currentUsername}:${machineId}`;
+    return window.CabinetCommandState?.commands
+        ? window.CabinetCommandState.commands.buildKey(currentUsername, machineId)
+        : `lucky5_command:${currentUsername}:${machineId}`;
 }
 
 function readPendingCabinetCommand() {
+    if (window.CabinetCommandState?.commands) {
+        const fromCtrl = window.CabinetCommandState.commands.readPending(currentUsername, machineId);
+        if (fromCtrl) {
+            _pendingCabinetCommand = fromCtrl;
+            return fromCtrl;
+        }
+    }
     const stored = sessionStorage.getItem(pendingCommandStorageKey());
-    return _pendingCabinetCommand || (stored ? JSON.parse(stored) : null);
+    if (_pendingCabinetCommand) return _pendingCabinetCommand;
+    if (!stored) return null;
+    try { return JSON.parse(stored); }
+    catch (_) { sessionStorage.removeItem(pendingCommandStorageKey()); return null; }
 }
 
 function savePendingCabinetCommand(command) {
     _pendingCabinetCommand = command;
+    if (window.CabinetCommandState?.commands) {
+        window.CabinetCommandState.commands.savePending(currentUsername, machineId, command);
+        return;
+    }
     // Persist before sending, so a reload retries the exact same transaction.
     if (command) sessionStorage.setItem(pendingCommandStorageKey(), JSON.stringify(command));
     else sessionStorage.removeItem(pendingCommandStorageKey());
@@ -904,7 +927,7 @@ function cabinetCommandFailureMessage(error, fallback) {
 }
 
 async function submitCabinetCommand(commandType, payload, retryOnStale = false, includeResult = false, signal) {
-    if (_cabinetCommandBusy) throw new Error('COMMAND IN PROGRESS');
+    if (_cabinetCommandBusy || window.CabinetCommandState?.commands?.isBusy?.()) throw new Error('COMMAND IN PROGRESS');
     const pending = readPendingCabinetCommand();
     if (window.doubleUpRecovery && !pending) throw new Error('SYNCING CABINET');
     if (pending && (pending.machine_id !== machineId || pending.command_type !== commandType)) {
@@ -933,6 +956,7 @@ async function submitCabinetCommand(commandType, payload, retryOnStale = false, 
     };
     savePendingCabinetCommand(command);
     _cabinetCommandBusy = true;
+    window.CabinetCommandState?.commands?.beginBusy?.(commandType);
     setButtonStates();
     let retryStale = false;
     try {
@@ -979,6 +1003,7 @@ async function submitCabinetCommand(commandType, payload, retryOnStale = false, 
         }
     } finally {
         _cabinetCommandBusy = false;
+        window.CabinetCommandState?.commands?.endBusy?.();
         setButtonStates();
     }
     if (retryStale) return submitCabinetCommand(commandType, payload, false, includeResult, signal);
@@ -1338,6 +1363,9 @@ function refreshIdleMachineState(messageText = null, type = 'win') {
     hideDuInfo();
     clearLucky5Effects();
     holdIndexes.clear();
+    advisedHolds = [];
+    userSelectedHolds = null;
+    window.CabinetCommandState?.holds?.reset();
     duSessionStarted = false;
     resetDoubleUpPanelState();
     duDealerCard = null;
@@ -2067,6 +2095,9 @@ function flashWinCards() {
 
 async function toggleHold(index) {
     await setConfirmedHolds(() => {
+        if (window.CabinetCommandState?.holds && roundId && window.CabinetCommandState.holds.getState().roundId === roundId) {
+            return new Set(window.CabinetCommandState.holds.computeManualToggle(index));
+        }
         const next = new Set(holdIndexes);
         if (!next.delete(index)) next.add(index);
         return next;
@@ -2090,13 +2121,38 @@ function cycleJackpotRank() {
         });
 }
 
+function getEffectiveHoldIndexes() {
+    if (window.CabinetCommandState?.holds && roundId && window.CabinetCommandState.holds.getState().roundId === roundId) {
+        return window.CabinetCommandState.holds.getEffectiveHolds();
+    }
+    return Array.from(holdIndexes).sort((a, b) => a - b);
+}
+
+function explainCurrentBetRequirement() {
+    const machine = Array.isArray(machines) ? machines.find(m => m.id === machineId) : null;
+    if (window.CabinetCommandState?.explainManualBetRequirement) {
+        return window.CabinetCommandState.explainManualBetRequirement({
+            balance,
+            reservedStake,
+            reservationId,
+            repeatStake,
+            lastPlayedStake,
+            minBet: machine?.minBet || 0,
+            machineClosed: isMachineClosedForUi()
+        });
+    }
+    if (reservationId && reservedStake > 0) return { required: false, code: 'RESERVATION_ACTIVE', message: 'PRESS DEAL OR CANCEL' };
+    if (repeatStake > 0) return { required: false, code: 'REPEAT_ELIGIBLE', message: 'PRESS DEAL TO REPEAT' };
+    return { required: true, code: 'NO_ACTIVE_BET', message: 'PLACE YOUR BET' };
+}
+
 function idleStakePrompt() {
-    if (reservationId && reservedStake > 0) return 'PRESS DEAL OR CANCEL';
-    return repeatStake > 0 ? 'PRESS DEAL TO REPEAT' : 'PLACE YOUR BET';
+    return explainCurrentBetRequirement().message;
 }
 
 function cabinetInputsLocked() {
-    return cabinetModalOpen || cabinetDeparturePending || holdInputRecovery
+    return (typeof _initializingCabinet !== 'undefined' && _initializingCabinet)
+        || cabinetModalOpen || cabinetDeparturePending || holdInputRecovery
         || takeScoreAnimating || window.doubleUpRecovery || isSpectatorMode || _cabinetCommandBusy
         || betRampRunning || _stageAnimations > 0 || _actionLock || jackpotDrainActive;
 }
@@ -2159,6 +2215,61 @@ function setButtonStates() {
 
     const locked = cabinetInputsLocked();
     updateCardHoldControls(locked);
+
+    const applyDisabledMeta = (btn, enabled, reason) => {
+        if (!btn) return;
+        btn.disabled = !enabled;
+        if (!enabled && reason) {
+            btn.dataset.disabledReason = reason;
+            btn.title = reason;
+        } else {
+            delete btn.dataset.disabledReason;
+            if (!btn.classList.contains('active')) btn.title = '';
+        }
+    };
+
+    if (window.CabinetCommandState?.deriveButtonStates) {
+        const machine = Array.isArray(machines) ? machines.find(m => m.id === machineId) : null;
+        const derived = window.CabinetCommandState.deriveButtonStates({
+            locked,
+            lockReason: (typeof _initializingCabinet !== 'undefined' && _initializingCabinet) ? 'SYNCING CABINET'
+                : _cabinetCommandBusy ? 'COMMAND IN PROGRESS'
+                    : (holdInputRecovery || window.doubleUpRecovery ? 'SYNCING CABINET' : 'ANIMATION IN PROGRESS'),
+            machineClosed: isMachineClosedForUi(),
+            gameState,
+            balance,
+            reservationId,
+            reservedStake,
+            repeatStake,
+            lastPlayedStake,
+            minBet: machine?.minBet || 0,
+            canStartDoubleUp: canStartDoubleUpFromWin(),
+            duSwitchesRemaining,
+            winAmount,
+            takeHalfEnabledByRules: Boolean(GAME_RULES.doubleUpTakeHalfEnabled),
+            takeHalfUsedThisStep,
+            canAdjustJackpotRank: canAdjustJackpotRank()
+        });
+        applyDisabledMeta(betBtn, derived.bet.enabled, derived.bet.reason);
+        betBtn?.classList.toggle('is-switch', derived.bet.isSwitch);
+        applyDisabledMeta(dealBtn, derived.deal.enabled, derived.deal.reason);
+        applyDisabledMeta(cancelBtn, derived.cancel.enabled, derived.cancel.reason);
+        applyDisabledMeta(bigBtn, derived.big.enabled, derived.big.reason);
+        applyDisabledMeta(smallBtn, derived.small.enabled, derived.small.reason);
+        applyDisabledMeta(takeScoreBtn, derived.takeScore.enabled, derived.takeScore.reason);
+        applyDisabledMeta(takeHalfBtn, derived.takeHalf.enabled, derived.takeHalf.reason);
+        holdBtns.forEach((btn, i) => {
+            const h = derived.holds[i] || { enabled: false, fhTarget: false, reason: '' };
+            applyDisabledMeta(btn, h.enabled, h.reason);
+            if (i === 0) {
+                btn.classList.toggle('fh-target', h.fhTarget);
+                if (h.fhTarget) btn.removeAttribute('aria-pressed');
+                else btn.setAttribute('aria-pressed', String(btn.classList.contains('active')));
+            }
+        });
+        return;
+    }
+
     if (locked) {
         betBtn.disabled = true;
         dealBtn.disabled = true;
@@ -2406,7 +2517,15 @@ function restoreRoundFromSnapshot(snapshot) {
     roundId = snapshot.roundId;
     currentBet = Number(snapshot.betAmount || currentBet);
     cards = Array.isArray(snapshot.cards) ? snapshot.cards : [];
-    holdIndexes = new Set(Array.isArray(snapshot.heldIndexes) ? snapshot.heldIndexes : []);
+    if (window.CabinetCommandState?.holds) {
+        const holdState = window.CabinetCommandState.holds.applyAuthoritativeSnapshot(snapshot);
+        advisedHolds = holdState.advisedHolds;
+        userSelectedHolds = holdState.userSelectedHolds;
+        holdIndexes = new Set(holdState.effectiveHolds);
+    } else {
+        advisedHolds = Array.isArray(snapshot.advisedHolds) ? [...snapshot.advisedHolds] : [];
+        holdIndexes = new Set(Array.isArray(snapshot.heldIndexes) ? snapshot.heldIndexes : []);
+    }
     currentHandRank = snapshot.handRank && snapshot.handRank !== 'Nothing' ? snapshot.handRank : null;
     roundDoubleUpAvailable = Boolean(snapshot.doubleUpAvailable);
     takeHalfUsedThisStep = Boolean(snapshot.takeHalfUsed);
@@ -2549,7 +2668,10 @@ async function doDeal() {
         const hasReservation = Boolean(reservationId) && reservedStake > 0;
         const stake = hasReservation ? reservedStake : repeatStake;
         if (stake <= 0) {
-            showMessage('PLACE YOUR BET FIRST', 'lose');
+            const reason = typeof explainCurrentBetRequirement === 'function'
+                ? explainCurrentBetRequirement().message
+                : 'PLACE YOUR BET FIRST';
+            showMessage(reason, 'lose');
             return;
         }
         playPress();
@@ -2588,6 +2710,9 @@ async function doDeal() {
             cards = result.cards;
             updateWinAmountDisplay(0);
             holdIndexes.clear();
+            advisedHolds = [];
+            userSelectedHolds = null;
+            window.CabinetCommandState?.holds?.reset();
             $$('.cab-hold').forEach(btn => btn.classList.remove('active'));
             gameState = 'hold';
 
@@ -2597,9 +2722,10 @@ async function doDeal() {
                 // A newer snapshot can include an edit or CLEAR from another session during the reveal.
                 if (gameState === 'hold' && roundId === result.roundId && clientStateVersion === dealVersion) {
                     if (_lastAppliedStateVersion < dealVersion) receiveCabinetSnapshot(snapshot);
-                    const advice = result.advisedHolds;
-                    const autoHeld = advice?.length > 0 && holdIndexes.size === advice.length
-                        && advice.every(index => holdIndexes.has(index));
+                    const holdState = window.CabinetCommandState?.holds?.getState?.();
+                    const advice = Array.isArray(result.advisedHolds) ? result.advisedHolds : undefined;
+                    const autoHeld = Boolean(advice?.length)
+                        && (holdState ? holdState.isUsingAdvice : (holdIndexes.size === advice.length && advice.every(index => holdIndexes.has(index))));
                     showMessage(autoHeld ? 'AUTO HOLD' : 'PRESS HOLDS TO KEEP CARD');
                 }
                 setButtonStates();
@@ -2648,7 +2774,7 @@ async function doDeal() {
         try {
             const result = await playCabinetAction('draw', {
                 round_id: roundId,
-                hold_indexes: Array.from(holdIndexes)
+                hold_indexes: typeof getEffectiveHoldIndexes === 'function' ? getEffectiveHoldIndexes() : Array.from(holdIndexes)
             });
             if (!result || !Array.isArray(result.cards)) {
                 throw new Error(`Draw response missing cards (keys: ${Object.keys(result || {}).join(',')})`);
@@ -2668,6 +2794,10 @@ async function doDeal() {
                 jackpotRankArmed = false;
 
                 if (winAmount > 0) {
+                    holdIndexes.clear();
+                    advisedHolds = [];
+                    userSelectedHolds = null;
+                    window.CabinetCommandState?.holds?.reset();
                     const jackpotWon = result.jackpotWon || 0;
                     const finalMachineCredits = result.walletBalanceAfterRound;
                     let msg = `${HAND_DISPLAY[handName] || handName} - WIN ${formatNum(winAmount)}!`;
@@ -2759,6 +2889,9 @@ async function doDeal() {
                     showMessage(HAND_DISPLAY[handName] || 'NO WIN', 'lose');
                     resetDoubleUpAwardState();
                     holdIndexes.clear();
+                    advisedHolds = [];
+                    userSelectedHolds = null;
+                    window.CabinetCommandState?.holds?.reset();
                     $$('.card-slot').forEach(s => s.classList.remove('held'));
                     $$('.cab-hold').forEach(btn => btn.classList.remove('active'));
                     if (hasCabinetStage()) CabinetStage.clearAllHolds();
@@ -2819,10 +2952,14 @@ async function setConfirmedHolds(buildMask) {
     if (needsHoldRecovery() && (!await recoverHoldBeforeInput() || cabinetInputsLocked())) return;
     playPress();
     try {
+        const requestedMask = Array.from(buildMask()).sort((a, b) => a - b);
         const snapshot = await submitCabinetCommand('hold', {
             round_id: roundId,
-            hold_indexes: Array.from(buildMask())
+            hold_indexes: requestedMask
         });
+        if (window.CabinetCommandState?.holds) {
+            window.CabinetCommandState.holds.setUserOverride(requestedMask);
+        }
         receiveCabinetSnapshot(snapshot);
     } catch (error) {
         if (error.definitive && error.data?.snapshot) receiveCabinetSnapshot(error.data.snapshot);
@@ -5232,6 +5369,8 @@ async function enterLobbyAfterLogin(profileData) {
 async function initGame(options = {}) {
     const { allowLobbyFallback = false } = options;
     isSpectatorMode = Boolean(options.isSpectator);
+    _initializingCabinet = true;
+    setButtonStates();
     // Reset per-machine state/version trackers so a newly joined machine is not
     // blocked by stale high-water marks carried over from a previous machine.
     clientStateVersion = 0;
@@ -5302,8 +5441,11 @@ async function initGame(options = {}) {
         } catch (e) {}
 
         const reconciledHold = holdNeedsSnapshot && applyFreshCabinetSnapshot(cabinetSnapshot);
-        const roundSnapshot = reconciledHold ? null : (await fetchActiveRoundState())
-            || (holdNeedsSnapshot ? null : buildRoundSnapshotFromCabinetSnapshot(cabinetSnapshot));
+        // Prefer the authoritative cabinet snapshot (carries advised_holds, held_indexes, and double-up state);
+        // fall back to legacy active-round endpoint only if cabinet snapshot is unavailable.
+        const roundSnapshot = reconciledHold ? null
+            : (holdNeedsSnapshot ? null : buildRoundSnapshotFromCabinetSnapshot(cabinetSnapshot))
+                || (await fetchActiveRoundState());
         if (roundSnapshot) {
             restoreRoundFromSnapshot(roundSnapshot);
         } else if (!reconciledHold) {
@@ -5330,6 +5472,9 @@ async function initGame(options = {}) {
 
     } catch (e) {
         showMessage('Error: ' + e.message, 'lose');
+    } finally {
+        _initializingCabinet = false;
+        setButtonStates();
     }
 }
 

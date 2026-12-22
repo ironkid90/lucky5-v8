@@ -2351,3 +2351,116 @@ test.describe('Milestone 2 card graphics, caching and deal performance', () => {
         }
     });
 });
+
+test.describe('Milestone 3 auto-hold, BET and DEAL reliability', () => {
+    test.skip(process.env.LUCKY5_BROWSER_FIXTURE !== '1', 'Requires the isolated Milestone 3 advice fixture');
+    test.use({ baseURL: 'http://127.0.0.1:5083' });
+
+    test('separates advised/user/effective holds, explains required manual BET, handles rejected/duplicate BET & refresh during pending DEAL with exact ledger agreement', async ({ page }) => {
+        test.setTimeout(90000);
+        await page.route(/fonts\.google|fonts\.gstatic/i, route => route.abort());
+        const fx = cabinetFixture(page, 1, 2700);
+        const errors = [];
+        const commands = [];
+        page.on('pageerror', err => errors.push(err.message));
+        page.on('request', req => {
+            if (req.method() === 'POST' && req.url().toLowerCase().endsWith('/api/game/cabinet/command')) {
+                commands.push(req.postDataJSON());
+            }
+        });
+
+        await fx.signIn();
+        await fx.openMachine(1);
+
+        // 1. Rejected BET with 0 machine credits -> shows exact cash-in reason, DEAL disabled with reason, zero command sent.
+        await expect(page.locator('#btn-bet')).toBeEnabled({ timeout: 15000 });
+        await expect(page.locator('#btn-deal')).toBeDisabled();
+        await expect(page.locator('#btn-deal')).toHaveAttribute('data-disabled-reason', /CASH IN/i);
+        await page.locator('#btn-bet').click();
+        await expect(page.locator('#game-message')).toHaveText(/CASH IN TO PLACE A BET/i);
+        expect(commands.filter(c => c.command_type === 'reserve_stake')).toHaveLength(0);
+
+        // 2. Fund 2,700 credits, ramp BET from 2,500 to 2,600 (increment 100, leaving 100 available for partial draw ante) and verify rapid duplicate DEAL click sends only one DEAL.
+        await fx.fundMachine(1, 2700);
+        const bet1 = fx.commandResponse('reserve_stake');
+        await page.locator('#btn-bet').click();
+        await bet1;
+        const bet2 = fx.commandResponse('reserve_stake');
+        await page.locator('#btn-bet').click();
+        await bet2;
+        const afterBet = await fx.readSnapshot(1);
+        expect(Number(afterBet.credits.reserved_stake)).toBe(2600);
+        expect(Number(afterBet.credits.machine_credits)).toBe(100);
+
+        // 3. Refresh during pending DEAL (commit on server, drop HTTP reply -> reload replays exact DEAL envelope with zero duplicate debit).
+        const dealCommitted = Promise.withResolvers();
+        await page.route(cabinetCommandPath, async route => {
+            const cmd = route.request().postDataJSON();
+            if (cmd.command_type !== 'deal') return route.continue();
+            const res = await route.fetch();
+            const json = await res.json();
+            expect(json.data.accepted).toBe(true);
+            dealCommitted.resolve({ cmd, roundId: json.data.snapshot.hand.round_id });
+            await route.abort('failed');
+        }, { times: 1 });
+
+        const dealFailed = page.waitForEvent('requestfailed', req => req.postDataJSON()?.command_type === 'deal');
+        await expect(page.locator('#btn-deal')).toBeEnabled();
+        // Click DEAL rapidly twice to prove single-flight command busy gating.
+        await page.locator('#btn-deal').click();
+        await page.locator('#btn-deal').click({ force: true }).catch(() => {});
+        const { cmd: originalDealCmd, roundId } = await dealCommitted.promise;
+        await dealFailed;
+
+        const replayedDeal = fx.commandResponse('deal');
+        await page.reload();
+        const replayRes = await replayedDeal;
+        expect(replayRes.request().postDataJSON()).toEqual(originalDealCmd);
+        expect((await replayRes.json()).data.status).toBe('duplicate');
+        await expect(page.locator('#btn-deal')).toBeEnabled({ timeout: 15000 });
+
+        // 4. Verify separated advisedHolds vs userSelectedHolds vs effectiveHolds!
+        const initialHoldState = await page.evaluate(() => window.CabinetCommandState.holds.getState());
+        expect(initialHoldState.roundId).toBe(roundId);
+        expect(initialHoldState.advisedHolds).toEqual([0, 1, 2, 3]);
+        expect(initialHoldState.userSelectedHolds).toBeNull();
+        expect(initialHoldState.effectiveHolds).toEqual([0, 1, 2, 3]);
+        expect(initialHoldState.isUsingAdvice).toBe(true);
+
+        // Manual override: add index 4 -> advisedHolds stays [0,1,2,3], userSelectedHolds & effectiveHolds become [0,1,2,3,4].
+        const holdOverride = fx.commandResponse('hold');
+        await page.locator('.cab-hold[data-index="4"]').click();
+        await holdOverride;
+        const overriddenState = await page.evaluate(() => window.CabinetCommandState.holds.getState());
+        expect(overriddenState.advisedHolds).toEqual([0, 1, 2, 3]);
+        expect(overriddenState.userSelectedHolds).toEqual([0, 1, 2, 3, 4]);
+        expect(overriddenState.effectiveHolds).toEqual([0, 1, 2, 3, 4]);
+        expect(overriddenState.isManualOverride).toBe(true);
+
+        // Clear-all via CANCEL HOLD -> advisedHolds remains [0,1,2,3], userSelectedHolds & effectiveHolds become [].
+        const holdClear = fx.commandResponse('hold');
+        await page.locator('#btn-cancel').click();
+        await holdClear;
+        const clearedState = await page.evaluate(() => window.CabinetCommandState.holds.getState());
+        expect(clearedState.advisedHolds).toEqual([0, 1, 2, 3]);
+        expect(clearedState.userSelectedHolds).toEqual([]);
+        expect(clearedState.effectiveHolds).toEqual([]);
+
+        // Draw with effective holds [] -> charges 100 partial ante (remaining balance = 0), exact server/browser ledger match.
+        const drawRes = fx.commandResponse('draw');
+        await page.locator('#btn-deal').click();
+        const drawReq = (await drawRes).request().postDataJSON();
+        expect(drawReq.payload.hold_indexes).toEqual([]);
+        await expect(page.locator('#credits span')).toHaveText('0');
+        const settled = await fx.readSnapshot(1);
+        expect(Number(settled.credits.machine_credits)).toBe(0);
+        await expect(page.locator('#btn-bet')).toBeEnabled({ timeout: 15000 });
+
+        // Verify exact manual BET reason when funded below last played stake (2,500 < 2,600).
+        await fx.fundMachine(1, 2500);
+        await expect(page.locator('#btn-deal')).toBeDisabled();
+        const manualBetReason = await page.locator('#btn-deal').getAttribute('data-disabled-reason');
+        expect(manualBetReason).toMatch(/BELOW LAST STAKE \(2,600\)/i);
+        expect(errors).toEqual([]);
+    });
+});
