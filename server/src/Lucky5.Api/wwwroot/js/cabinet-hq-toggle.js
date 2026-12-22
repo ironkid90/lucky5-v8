@@ -45,14 +45,42 @@
             document.body.classList.toggle('hq-on', on);
         }
         // Re-point any already-rendered card images (cheap; runs on toggle).
-        var imgs = document.querySelectorAll('.card-face img, .card-back-pattern, .card-front');
-        imgs.forEach(function (img) {
-            var src = img.getAttribute('src') || '';
-            var m = src.match(/\/(?:assets_hq|assets\/images)\/(cards\/.+\.png)$/);
-            if (m) {
-                img.setAttribute('src', (on ? HQ_ROOT : STD_ROOT) + m[1]);
-            }
-        });
+        function repointRenderedCards() {
+            var imgs = document.querySelectorAll('.card-face img, .du-card-frame img, .card-back-pattern, .card-front');
+            imgs.forEach(function (img) {
+                var code = img.dataset && img.dataset.cardCode;
+                if (code) {
+                    var resolved = (window.CabinetImageCache && typeof window.CabinetImageCache.getCardSrc === 'function')
+                        ? window.CabinetImageCache.getCardSrc(code)
+                        : (on ? HQ_ROOT : STD_ROOT) + (code === 'BACK' ? 'cards/bside.png' : 'cards/' + code + '.png');
+                    img.setAttribute('src', resolved);
+                    return;
+                }
+                var src = img.getAttribute('src') || '';
+                var m = src.match(/\/(?:assets_hq|assets\/images)\/(cards\/.+\.png)(?:\?.*)?$/);
+                if (m) {
+                    var nextUrl = (on ? HQ_ROOT : STD_ROOT) + m[1];
+                    if (window.CabinetImageCache && typeof window.CabinetImageCache.getResolvedSrc === 'function') {
+                        nextUrl = window.CabinetImageCache.getResolvedSrc(nextUrl, 'BACK');
+                    }
+                    img.setAttribute('src', nextUrl);
+                }
+            });
+        }
+        if (window.CabinetStage && typeof window.CabinetStage.invalidateCardTemplates === 'function') {
+            window.CabinetStage.invalidateCardTemplates();
+        }
+        repointRenderedCards();
+        if (window.CabinetImageCache && typeof window.CabinetImageCache.preloadDeck === 'function') {
+            var targetRoot = on ? 'hq' : 'std';
+            window.CabinetImageCache.preloadDeck(null, { rootKey: targetRoot }).then(function () {
+                if ((_on ? 'hq' : 'std') !== targetRoot) return;
+                if (window.CabinetStage && typeof window.CabinetStage.invalidateCardTemplates === 'function') {
+                    window.CabinetStage.invalidateCardTemplates();
+                }
+                repointRenderedCards();
+            }).catch(function () {});
+        }
         // Re-point button --btn-image variables.
         if (window.CabinetAI9ButtonImages &&
             typeof window.CabinetAI9ButtonImages.refreshAssets === 'function') {

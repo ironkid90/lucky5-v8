@@ -47,6 +47,31 @@ window.CabinetStage = (function () {
     let _activeDrawToken = null;
     let _activeShuffle = null;
     let _lucky5Token = null;
+    const STAGE_ANIM_NAMESPACE = 'cabinet-stage-cards';
+    let _stageEpoch = 0;
+
+    function _prefersReducedMotion() {
+        try {
+            return Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+        } catch (_) {
+            return false;
+        }
+    }
+
+    function _beginStageSchedule() {
+        _stageEpoch += 1;
+        _activeDealToken = null;
+        _activeDrawToken = null;
+        if (window.CabinetClock && typeof window.CabinetClock.cancelNamespace === 'function') {
+            window.CabinetClock.cancelNamespace(STAGE_ANIM_NAMESPACE);
+        }
+        return _stageEpoch;
+    }
+
+    function cancelAllAnimations() {
+        _beginStageSchedule();
+        _stopShuffle();
+    }
 
     function _normalizeSuit(value) {
         if (!value) return '';
@@ -153,8 +178,12 @@ window.CabinetStage = (function () {
 
     function resolveCardFaceSrc(cardLike) {
         const card = _asCard(cardLike);
-        return card && card.code
-            ? window.Lucky5HQ.cardAssetUrl(`cards/${card.code}.png`)
+        const code = card && card.code ? card.code.toUpperCase() : 'BACK';
+        if (window.CabinetImageCache && typeof window.CabinetImageCache.getCardSrc === 'function') {
+            return window.CabinetImageCache.getCardSrc(code);
+        }
+        return code !== 'BACK'
+            ? window.Lucky5HQ.cardAssetUrl(`cards/${code}.png`)
             : _config.cardBack;
     }
 
@@ -171,32 +200,58 @@ window.CabinetStage = (function () {
 
     const _cardTemplateCache = {};
 
+    function invalidateCardTemplates() {
+        for (const key of Object.keys(_cardTemplateCache)) {
+            delete _cardTemplateCache[key];
+        }
+    }
+
+    function _attachFallbackHandler(imgEl, code) {
+        if (!imgEl || imgEl.dataset.fallbackBound === '1') return;
+        imgEl.dataset.fallbackBound = '1';
+        imgEl.dataset.cardCode = code;
+        imgEl.addEventListener('error', function onCardImgError() {
+            if (imgEl.dataset.fallbackApplied === '1') return;
+            imgEl.dataset.fallbackApplied = '1';
+            if (window.CabinetImageCache && typeof window.CabinetImageCache.buildFallbackSvgDataUrl === 'function') {
+                imgEl.src = window.CabinetImageCache.buildFallbackSvgDataUrl(code);
+            }
+        });
+    }
+
     function _getCardTemplate(inputCard) {
             const card = _asCard(inputCard);
             const code = card && card.code ? card.code.toUpperCase() : 'BACK';
             // Cache key must include the HQ state so toggling the layer
             // re-renders faces from the correct asset root.
             const hqTag = (window.Lucky5HQ && window.Lucky5HQ.isOn()) ? ':hq' : ':std';
+            const src = resolveCardFaceSrc(code === 'BACK' ? null : card);
             const cacheKey = code + hqTag;
 
-            if (_cardTemplateCache[cacheKey]) {
-                return _cardTemplateCache[cacheKey].cloneNode(true);
+            if (_cardTemplateCache[cacheKey] && _cardTemplateCache[cacheKey].getAttribute('src') === src) {
+                const clone = _cardTemplateCache[cacheKey].cloneNode(true);
+                clone.dataset.fallbackBound = '0';
+                _attachFallbackHandler(clone, code);
+                return clone;
             }
 
-            const template = document.createElement('div');
-            template.style.width = '100%';
-            template.style.height = '100%';
-            template.style.display = 'block';
+            const img = document.createElement('img');
+            img.src = src;
+            img.alt = code === 'BACK' ? 'Card back' : `Card ${code}`;
+            img.decoding = 'async';
+            img.loading = 'eager';
+            img.draggable = false;
+            img.className = code === 'BACK' ? 'card-back-pattern' : 'card-front';
+            img.style.width = '100%';
+            img.style.height = '100%';
+            img.style.objectFit = 'contain';
+            img.style.display = 'block';
+            img.dataset.cardCode = code;
 
-            if (code === 'BACK') {
-                // Use the bside.png asset
-                template.innerHTML = `<img src="${window.Lucky5HQ.cardAssetUrl('cards/bside.png')}" class="card-back-pattern" style="width:100%; height:100%; object-fit:contain; display:block;" />`;
-            } else {
-                template.innerHTML = `<img src="${window.Lucky5HQ.cardAssetUrl(`cards/${code}.png`)}" class="card-front" style="width:100%; height:100%; object-fit:contain; display:block;" />`;
-            }
-
-            _cardTemplateCache[cacheKey] = template.firstElementChild;
-            return _cardTemplateCache[cacheKey].cloneNode(true);
+            _cardTemplateCache[cacheKey] = img;
+            const clone = img.cloneNode(true);
+            _attachFallbackHandler(clone, code);
+            return clone;
         }
 
     function _precacheAllCards() {
@@ -365,7 +420,7 @@ window.CabinetStage = (function () {
 
                 const frame = document.createElement('div');
                 frame.className = 'du-card-frame';
-                frame.innerHTML = _renderDomCard(null);
+                frame.replaceChildren(_getCardTemplate(null));
 
                 slot.appendChild(label);
                 slot.appendChild(frame);
@@ -390,7 +445,7 @@ window.CabinetStage = (function () {
             _setFaceDiagnostic(slotEl, false, '');
             frame.classList.remove('dealer-card', 'lucky5-glow');
             label.textContent = '';
-            img.innerHTML = _renderDomCard(null);
+            img.replaceChildren(_getCardTemplate(null));
         }
     }
 
@@ -579,6 +634,7 @@ window.CabinetStage = (function () {
     function renderHand(cardArray, heldIndexes) {
         if (!_ensureMainSlots()) return;
 
+        _beginStageSchedule();
         _stopShuffle();
 
         const cards = Array.isArray(cardArray) ? cardArray.map(_asCard) : [];
@@ -602,6 +658,7 @@ window.CabinetStage = (function () {
         const area = document.getElementById('card-area');
         if (!area) return;
 
+        _beginStageSchedule();
         _stopShuffle();
         area.classList.remove('du-mode');
         area.innerHTML = '';
@@ -613,7 +670,7 @@ window.CabinetStage = (function () {
 
             const face = document.createElement('div');
             face.className = 'card-face';
-            face.innerHTML = _renderDomCard(null);
+            face.replaceChildren(_getCardTemplate(null));
 
             const badge = document.createElement('div');
             badge.className = 'hold-badge';
@@ -629,19 +686,31 @@ window.CabinetStage = (function () {
         _isDoubleUpMode = false;
     }
 
-    function dealCards(cardArray, onComplete) {
+    function dealCards(cardArray, onComplete, options) {
             if (!_ensureMainSlots()) return;
 
+            const epoch = _beginStageSchedule();
             _stopShuffle();
             clearAllHolds();
 
             const cards = Array.isArray(cardArray) ? cardArray.map(_asCard) : [];
-            const baseFrames = Math.max(0, Number(_config.dealBaseFrames) || 5);
-            const staggerFrames = Math.max(1, Number(_config.staggerFrames) || 12);
-            const settleTicks = Math.round(Number(_config.dealDurationFrames) || 11);
+            const reducedMotion = _prefersReducedMotion();
+            const fastRepeat = Boolean(options && options.fastRepeat);
+            const baseFrames = reducedMotion ? 1 : (fastRepeat ? 2 : Math.max(0, Number(_config.dealBaseFrames) || 5));
+            const staggerFrames = reducedMotion ? 1 : (fastRepeat ? Math.max(3, Math.round((Number(_config.staggerFrames) || 12) / 2)) : Math.max(1, Number(_config.staggerFrames) || 12));
+            const settleTicks = reducedMotion ? 1 : (fastRepeat ? Math.max(4, Math.round((Number(_config.dealDurationFrames) || 11) / 2)) : Math.round(Number(_config.dealDurationFrames) || 11));
 
-            const dealToken = {};
+            const dealToken = { epoch };
             _activeDealToken = dealToken;
+
+            if (cards.length === 0) {
+                if (onComplete) {
+                    window.CabinetClock.delayTicks(1, () => {
+                        if (_activeDealToken === dealToken && _stageEpoch === epoch) onComplete();
+                    }, { namespace: STAGE_ANIM_NAMESPACE });
+                }
+                return;
+            }
 
             // Phase 1: render all cards in DOM, hidden in-place (no off-screen slide).
             // Cards start with .card-pre-deal (hidden state) — the CSS thump animation
@@ -660,23 +729,25 @@ window.CabinetStage = (function () {
             let completedCount = 0;
 
             cards.forEach((card, i) => {
-                if (_activeDealToken !== dealToken) return;
+                if (_activeDealToken !== dealToken || _stageEpoch !== epoch) return;
 
                 const frameDelay = baseFrames + (i * staggerFrames);
                 window.CabinetClock.delayTicks(frameDelay, () => {
-                    if (_activeDealToken !== dealToken) return;
+                    if (_activeDealToken !== dealToken || _stageEpoch !== epoch) return;
 
                     const slotEl = _slot(i);
                     if (!slotEl) {
                         completedCount++;
                         if (completedCount === cards.length && onComplete) {
-                            window.CabinetClock.delayTicks(1, onComplete);
+                            window.CabinetClock.delayTicks(1, () => {
+                                if (_activeDealToken === dealToken && _stageEpoch === epoch) onComplete();
+                            }, { namespace: STAGE_ANIM_NAMESPACE });
                         }
                         return;
                     }
 
                     // First card: trigger deck-wide shadow burst for physical thump feel
-                    if (i === 0) {
+                    if (i === 0 && !reducedMotion) {
                         const area = document.getElementById('card-area');
                         if (area) {
                             area.classList.remove('card-area-thump');
@@ -689,32 +760,37 @@ window.CabinetStage = (function () {
                     // Remove pre-deal hidden state first so the animation starts clean.
                     slotEl.classList.remove('card-pre-deal');
                     slotEl.classList.remove('card-draw-thump');
-                    void slotEl.offsetWidth; // force reflow for fresh animation
-                    animateCardReveal(slotEl, 'card-deal-thump', settleTicks);
+                    if (!reducedMotion) {
+                        void slotEl.offsetWidth; // force reflow for fresh animation
+                        animateCardReveal(slotEl, 'card-deal-thump', settleTicks);
+                    }
 
                     completedCount++;
                     if (completedCount === cards.length && onComplete) {
-                        window.CabinetClock.delayTicks(settleTicks, onComplete);
+                        window.CabinetClock.delayTicks(settleTicks, () => {
+                            if (_activeDealToken === dealToken && _stageEpoch === epoch) onComplete();
+                        }, { namespace: STAGE_ANIM_NAMESPACE });
                     }
-                });
+                }, { namespace: STAGE_ANIM_NAMESPACE });
             });
         }
 
     function drawCards(newCardArray, heldIndexes, onComplete) {
         if (!_ensureMainSlots()) return;
 
+        const epoch = _beginStageSchedule();
         _stopShuffle();
 
         const held = new Set(Array.isArray(heldIndexes) ? heldIndexes : Array.from(heldIndexes || []));
         const cards = Array.isArray(newCardArray) ? newCardArray.map(_asCard) : [];
 
-        const drawToken = {};
+        const drawToken = { epoch };
         _activeDrawToken = drawToken;
 
         let pending = 0;
-
-        const baseFrames = Math.max(0, Number(_config.drawRevealStartFrames !== undefined ? _config.drawRevealStartFrames : (_config.dealBaseFrames || 5)));
-        const staggerFrames = Math.max(1, Number(_config.drawStaggerFrames || _config.staggerFrames || 12));
+        const reducedMotion = _prefersReducedMotion();
+        const baseFrames = reducedMotion ? 1 : Math.max(0, Number(_config.drawRevealStartFrames !== undefined ? _config.drawRevealStartFrames : (_config.dealBaseFrames || 5)));
+        const staggerFrames = reducedMotion ? 1 : Math.max(1, Number(_config.drawStaggerFrames || _config.staggerFrames || 12));
 
         cards.forEach((card, i) => {
             if (!held.has(i)) {
@@ -744,24 +820,28 @@ window.CabinetStage = (function () {
         });
 
         if (pending === 0 && onComplete) {
-            window.CabinetClock.delayTicks(1, onComplete);
+            window.CabinetClock.delayTicks(1, () => {
+                if (_activeDrawToken === drawToken && _stageEpoch === epoch) onComplete();
+            }, { namespace: STAGE_ANIM_NAMESPACE });
             return;
         }
 
         let completedCount = 0;
         let unheldSeqIndex = 0;
-        const settleTicks = Math.round(Number(_config.drawDurationFrames) || 11);
+        const settleTicks = reducedMotion ? 1 : Math.round(Number(_config.drawDurationFrames) || 11);
         cards.forEach((card, i) => {
-            if (_activeDrawToken !== drawToken) return;
+            if (_activeDrawToken !== drawToken || _stageEpoch !== epoch) return;
             if (held.has(i)) return; // Already handled — held cards stay put
             const currentSeq = unheldSeqIndex++;
             window.CabinetClock.delayTicks(baseFrames + (currentSeq * staggerFrames), () => {
-                if (_activeDrawToken !== drawToken) return;
+                if (_activeDrawToken !== drawToken || _stageEpoch !== epoch) return;
                 const slotEl = _slot(i);
                 if (!slotEl) {
                     completedCount++;
                     if (completedCount === pending && onComplete) {
-                        window.CabinetClock.delayTicks(1, onComplete);
+                        window.CabinetClock.delayTicks(1, () => {
+                            if (_activeDrawToken === drawToken && _stageEpoch === epoch) onComplete();
+                        }, { namespace: STAGE_ANIM_NAMESPACE });
                     }
                     return;
                 }
@@ -779,14 +859,18 @@ window.CabinetStage = (function () {
                 // Thump the replacement card into place
                 slotEl.classList.remove('card-pre-draw');
                 slotEl.classList.remove('card-deal-thump');
-                void slotEl.offsetWidth;
-                animateCardReveal(slotEl, 'card-draw-thump', settleTicks);
+                if (!reducedMotion) {
+                    void slotEl.offsetWidth;
+                    animateCardReveal(slotEl, 'card-draw-thump', settleTicks);
+                }
 
                 completedCount++;
                 if (completedCount === pending && onComplete) {
-                    window.CabinetClock.delayTicks(settleTicks, onComplete);
+                    window.CabinetClock.delayTicks(settleTicks, () => {
+                        if (_activeDrawToken === drawToken && _stageEpoch === epoch) onComplete();
+                    }, { namespace: STAGE_ANIM_NAMESPACE });
                 }
-            });
+            }, { namespace: STAGE_ANIM_NAMESPACE });
         });
     }
 
@@ -910,7 +994,9 @@ window.CabinetStage = (function () {
         initCardSlots,
         renderHand,
         dealCards,
-        cancelDeal: () => { _activeDealToken = null; },
+        cancelDeal: cancelAllAnimations,
+        cancelAllAnimations,
+        invalidateCardTemplates,
         drawCards,
         setHold,
         clearAllHolds,

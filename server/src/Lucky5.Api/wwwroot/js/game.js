@@ -271,6 +271,29 @@ window.ALL_CARD_CODES = ALL_CARD_CODES;
 // Mutable session variables — reset on logout / machine leave.
 
 const preloadedImages = {};
+let _deckPreloadPromise = null;
+
+function ensureDeckPreloaded(onProgress) {
+    if (!window.CabinetImageCache || typeof window.CabinetImageCache.preloadDeck !== 'function') {
+        return Promise.resolve({ loaded: 0, total: 0, failed: 0, ready: true });
+    }
+    const activeRoot = window.Lucky5HQ?.isOn?.() ? 'hq' : 'std';
+    const progress = window.CabinetImageCache.getProgress?.();
+    if (progress && progress.ready && (!progress.rootKey || progress.rootKey === activeRoot)) {
+        if (typeof onProgress === 'function') onProgress(progress);
+        return Promise.resolve(progress);
+    }
+    _deckPreloadPromise = window.CabinetImageCache.preloadDeck(onProgress, { rootKey: activeRoot }).then((result) => {
+        if (window.CabinetStage && typeof window.CabinetStage.invalidateCardTemplates === 'function') {
+            window.CabinetStage.invalidateCardTemplates();
+        }
+        if (window.CabinetStage && typeof window.CabinetStage.precacheAllCards === 'function') {
+            window.CabinetStage.precacheAllCards();
+        }
+        return result;
+    });
+    return _deckPreloadPromise;
+}
 
 function preloadAllAssets() {
     return new Promise((resolve) => {
@@ -283,6 +306,7 @@ function preloadAllAssets() {
             const loader = document.getElementById('asset-loader');
             if (loader) {
                 loader.classList.add('done');
+                loader.style.pointerEvents = 'none';
                 // VSYNC-locked fade-out so the loader dismiss never drifts from the clock.
                 if (typeof CabinetClock !== 'undefined' && CabinetClock?.delayMs) {
                     CabinetClock.delayMs(500, () => { loader.style.display = 'none'; });
@@ -307,64 +331,63 @@ function preloadAllAssets() {
             }, 2500);
         }
 
-        const allPaths = [];
-        if (typeof CARD_BACK_SRC !== 'undefined' && CARD_BACK_SRC) {
-            allPaths.push(CARD_BACK_SRC);
-        }
-
-        const buttonFiles = [
-            'bet.png', 'bet_on.png',
-            'big.png', 'big_on.png',
-            'small.png', 'small_on.png',
-            'deal_draw.png', 'deal_draw_on.png',
-            'cancel_hold.png', 'cancel_hold_on.png',
-            'hold_off.png', 'hold_on.png',
-            'take_half.png', 'take_half_on.png',
-            'take_score.png', 'take_score_on.png',
-            'menu.png'
+        const shellPaths = [
+            '/assets/images/board.png',
+            '/assets/images/lucky5.png',
+            '/assets/images/coin.png',
+            '/assets/images/splash.png',
+            '/assets/images/menu.png'
         ];
-        buttonFiles.forEach(f => allPaths.push(`/assets/images/${f}`));
-
-        allPaths.push('/assets/images/board.png');
-        allPaths.push('/assets/images/lucky5.png');
-        allPaths.push('/assets/images/coin.png');
-        allPaths.push('/assets/images/splash.png');
-
-        const total = allPaths.length;
+        const cardCount = window.CabinetImageCache ? 53 : 0;
+        const total = shellPaths.length + cardCount;
         if (total === 0) {
-            // The preload watchdog uses CabinetClock/setTimeout directly and has
-            // no cancellable timer handle.  Avoid referencing the old, removed
-            // timeoutTimer variable when a variant has no image assets.
             finishPreload();
             return;
         }
 
-        let loaded = 0;
+        let shellLoaded = 0;
+        let cardsLoaded = 0;
         const fillEl = document.getElementById('loader-fill');
         const textEl = document.getElementById('loader-text');
 
-        function onDone() {
-            loaded++;
+        function updateProgress() {
+            const loaded = Math.min(total, shellLoaded + cardsLoaded);
             const pct = Math.round((loaded / total) * 100);
             if (fillEl) fillEl.style.width = pct + '%';
-            if (textEl) textEl.textContent = `LOADING ${loaded}/${total}`;
+            if (textEl) textEl.textContent = `LOADING CARDS ${cardsLoaded}/${cardCount || 53} (${pct}%)`;
             if (loaded >= total) {
                 finishPreload();
             }
         }
 
-        allPaths.forEach(src => {
+        shellPaths.forEach(src => {
             const img = new Image();
-            img.onload = onDone;
-            img.onerror = onDone;
+            img.onload = () => { shellLoaded++; updateProgress(); };
+            img.onerror = () => { shellLoaded++; updateProgress(); };
             img.src = src;
             preloadedImages[src] = img;
         });
+
+        if (cardCount > 0) {
+            ensureDeckPreloaded((progress) => {
+                cardsLoaded = progress.loaded;
+                updateProgress();
+            }).then((result) => {
+                cardsLoaded = result?.loaded ?? cardCount;
+                updateProgress();
+            }).catch(() => {
+                cardsLoaded = cardCount;
+                updateProgress();
+            });
+        }
     });
 }
 
 function randomCardSrc() {
     const code = ALL_CARD_CODES[Math.floor(Math.random() * ALL_CARD_CODES.length)];
+    if (window.CabinetImageCache && typeof window.CabinetImageCache.getCardSrc === 'function') {
+        return window.CabinetImageCache.getCardSrc(code);
+    }
     return `/assets/images/cards/${code}.png`;
 }
 
@@ -460,7 +483,7 @@ function finishDealPresentation(presentation) {
     return true;
 }
 
-function renderDealStage(cardData, onComplete) {
+function renderDealStage(cardData, onComplete, options) {
     const presentation = _dealPresentation;
     presentation.revealing = true;
     _stageAnimations++;
@@ -471,7 +494,7 @@ function renderDealStage(cardData, onComplete) {
         onComplete();
     };
     if (hasCabinetStage()) {
-        CabinetStage.dealCards(cardData, done);
+        CabinetStage.dealCards(cardData, done, options);
         return;
     }
     renderCards(cardData, true);
@@ -1887,6 +1910,9 @@ function cardImagePath(card) {
  if (hasCabinetStage() && typeof CabinetStage.resolveCardFaceSrc === 'function') {
  return CabinetStage.resolveCardFaceSrc(card);
  }
+    if (window.CabinetImageCache && typeof window.CabinetImageCache.getCardSrc === 'function') {
+        return window.CabinetImageCache.getCardSrc(card?.code || 'BACK');
+    }
     if (!card || !card.code) return CARD_BACK_SRC;
     return window.Lucky5HQ.cardAssetUrl(`cards/${card.code}.png`);
 }
@@ -2542,6 +2568,12 @@ async function doDeal() {
         duDealerCard = null;
 
         try {
+            // Kick off / warm 52-card preload in parallel with the server DEAL command
+            // so card faces are ready without ever blocking or deadlocking the visible deal.
+            if (typeof ensureDeckPreloaded === 'function') {
+                ensureDeckPreloaded().catch(() => {});
+            }
+            const isFastRepeatDeal = !hasReservation && repeatStake > 0;
             const payload = { bet_amount: stake, initialize_advised_holds: true };
             const snapshot = hasReservation
                 ? await submitCabinetCommand('deal', { ...payload, reservation_id: reservationId })
@@ -2571,7 +2603,7 @@ async function doDeal() {
                     showMessage(autoHeld ? 'AUTO HOLD' : 'PRESS HOLDS TO KEEP CARD');
                 }
                 setButtonStates();
-            });
+            }, { fastRepeat: isFastRepeatDeal });
         } catch (e) {
             if (!finishDealPresentation(presentation)) return;
             // Clear transitional 'dealing' state so _isPresentationBusy() does not block authoritative snapshot convergence.
@@ -5238,6 +5270,14 @@ async function initGame(options = {}) {
 
         const profile = await apiCall('GET', GAME_CONFIG.api.profile);
         walletBalance = profile.walletBalance;
+        if (typeof ensureDeckPreloaded === 'function') {
+            // Bound preload wait before initial card restore so warm CacheStorage blobs
+            // hydrate with zero network fetches while slow/broken networks never block entry.
+            await Promise.race([
+                ensureDeckPreloaded().catch(() => {}),
+                new Promise(resolve => setTimeout(resolve, 600))
+            ]);
+        }
         await recoverPendingCabinetCommand();
         const session = await fetchMachineSession();
         updateCredits();
@@ -5343,7 +5383,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
         if (window.CabinetStage) {
             CabinetStage.initButtonAssets();
-            CabinetStage.initCardSlots();
+            if (gameState === 'idle' && _stageAnimations === 0 && !cards.length) {
+                CabinetStage.initCardSlots();
+            }
             if (typeof CabinetStage.precacheAllCards === 'function') {
                 CabinetStage.precacheAllCards();
             }

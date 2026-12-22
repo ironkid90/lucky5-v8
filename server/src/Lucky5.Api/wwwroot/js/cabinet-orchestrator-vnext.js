@@ -26,7 +26,9 @@ window.CabinetOrchestrator = (function () {
             const slot = area.querySelector(`.card-slot[data-slot="${index}"]`);
             const img = slot?.querySelector('.card-face img');
             if (img) {
-                img.src = card && card.code ? `/assets/images/cards/${card.code}.png` : (window.GAME_CONFIG?.assets?.cardBack || '/assets/images/cards/bside.png');
+                img.src = window.CabinetImageCache?.getCardSrc
+                    ? window.CabinetImageCache.getCardSrc(card?.code || 'BACK')
+                    : (card && card.code ? `/assets/images/cards/${card.code}.png` : (window.GAME_CONFIG?.assets?.cardBack || '/assets/images/cards/bside.png'));
             }
             const held = Array.isArray(heldIndexes) ? heldIndexes.includes(index) : false;
             if (window.CabinetStage?.setHold) {
@@ -179,14 +181,18 @@ window.CabinetOrchestrator = (function () {
         });
 
         _patch('renderDealStage', function (legacy) {
-            return function patchedRenderDealStage(cardData, onComplete) {
+            return function patchedRenderDealStage(cardData, onComplete, options) {
                 CabinetState.setPresentationLocked(true);
                 // Dispatch RENDER_DEAL to create a queue step that will release the lock
                 // when it completes (matching the animation duration)
-                const staggerFrames = window.GAME_CONFIG?.timing?.staggerFrames || 12;
-                const settleFrames = window.GAME_CONFIG?.timing?.dealDurationFrames || 11;
+                const fastRepeat = Boolean(options && options.fastRepeat);
+                const reducedMotion = Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+                const baseStagger = window.GAME_CONFIG?.timing?.staggerFrames || 12;
+                const baseSettle = window.GAME_CONFIG?.timing?.dealDurationFrames || 11;
+                const staggerFrames = reducedMotion ? 1 : (fastRepeat ? Math.max(3, Math.round(baseStagger / 2)) : baseStagger);
+                const settleFrames = reducedMotion ? 1 : (fastRepeat ? Math.max(4, Math.round(baseSettle / 2)) : baseSettle);
                 CabinetTransition.dispatch({ type: 'RENDER_DEAL', cardCount: 5, staggerFrames, settleFrames });
-                const result = legacy.call(this, cardData, onComplete);
+                const result = legacy.call(this, cardData, onComplete, options);
                 CabinetState.updateMachine({
                     cards: Array.isArray(cardData) ? cardData : [],
                     holdIndexes: []

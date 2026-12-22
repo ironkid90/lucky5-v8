@@ -484,12 +484,24 @@
     flex: 1 1 auto;
     min-height: 0;
     width: 100%;
+    aspect-ratio: 2.5 / 3.5;
     background: #fff;
     border: none;                     /* AI9: pixel-edge, no drawn border */
     border-radius: 0;
     overflow: hidden;
     display: block;
     box-shadow: none;                 /* No inset/gold glow on card face */
+    contain: layout paint;
+}
+
+.card-slot .card-face img,
+.du-card-frame img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+    user-select: none;
+    -webkit-user-drag: none;
 }
 
 .card-slot .card-face > div {
