@@ -228,6 +228,7 @@ const GAME_CONFIG = Object.freeze({
     // ── 6. ASSETS ────────────────────────────────────────────────────────────
     // Card and button images live in /assets/images/, sounds also there (fallback for /assets/sounds/)
     assets: Object.freeze({
+        assetVersion: 'cards-v2-20261222',
         cardBack:   '/assets/images/cards/bside.png',
         boardImage: '/assets/images/board.png',
         pressSound: '/assets/images/press.mp3',

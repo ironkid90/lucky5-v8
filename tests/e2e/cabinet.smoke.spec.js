@@ -1465,7 +1465,7 @@ test.describe('Server auto-hold advice', () => {
         const currentMask = () => cards.evaluateAll(slots => slots.filter(slot => slot.classList.contains('held')).map(slot => Number(slot.dataset.slot)));
         const keyMask = () => keys.evaluateAll(buttons => buttons.filter(button => button.classList.contains('active')).map(button => Number(button.dataset.index)));
         const visibleCodes = () => cards.locator('.card-front').evaluateAll(images => images.map(img =>
-            new URL(img.src).pathname.split('/').at(-1).replace(/\.png$/, '').replace(/^T/, '10')));
+            (img.dataset.cardCode || new URL(img.src).pathname.split('/').at(-1).replace(/\.png$/, '')).replace(/^T/, '10')));
         const commands = [];
         const pageErrors = [];
         let suppressRealtime = false;
@@ -2210,5 +2210,144 @@ test.describe('Milestone 1 synchronization and state reliability', () => {
         await expect(banner).toBeHidden();
         expect(await page.evaluate(() => window.CabinetSyncState.getState().state)).toBe('ready');
         expect(errors).toEqual([]);
+    });
+});
+
+test.describe('Milestone 2 card graphics, caching and deal performance', () => {
+    test.skip(process.env.LUCKY5_BROWSER_FIXTURE !== '1', 'Requires the isolated card cache browser fixture');
+    test.use({ baseURL: 'http://127.0.0.1:5082' });
+
+    test('preloads all 52 card faces on cold load, serves zero card fetches on warm reload and fast repeat deal, and keeps card dimensions stable', async ({ browser }) => {
+        test.setTimeout(90000);
+        const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+        await context.route(/fonts\.google|fonts\.gstatic/i, route => route.abort());
+        const page = await context.newPage();
+        const errors = [];
+        const cardRequests = [];
+        page.on('pageerror', err => errors.push(err.message));
+        page.on('request', req => {
+            if (/\/cards\/[^/]+\.png/i.test(req.url())) cardRequests.push(req.url());
+        });
+
+        try {
+            const fx = cabinetFixture(page, 1, 20000);
+            await fx.signIn();
+            await page.waitForFunction(() => window.CabinetImageCache?.getProgress?.().ready === true, null, { timeout: 20000 });
+            const coldProgress = await page.evaluate(() => window.CabinetImageCache.getProgress());
+            expect(coldProgress.total).toBe(53);
+            expect(coldProgress.loaded).toBe(53);
+            expect(coldProgress.failed).toBe(0);
+            expect(cardRequests.length).toBeGreaterThanOrEqual(53);
+            expect(cardRequests.every(u => u.includes('v='))).toBe(true);
+
+            // Enter machine, fund, BET, DEAL -> zero card PNG fetches during visible deal!
+            await fx.openMachine(1);
+            await fx.fundMachine(1, 20000);
+            const countBeforeDeal = cardRequests.length;
+            const betDone = fx.commandResponse('reserve_stake');
+            await page.locator('#btn-bet').click();
+            await betDone;
+            const dealDone = fx.commandResponse('deal');
+            await expect(page.locator('#btn-deal')).toBeEnabled();
+            await page.locator('#btn-deal').click();
+            await dealDone;
+            await expect(page.locator('#btn-deal')).toBeEnabled({ timeout: 15000 });
+            expect(cardRequests.length).toBe(countBeforeDeal);
+
+            // Verify all 5 dealt cards are loaded, non-blank, using cached blob: URLs, and uniform dimensions.
+            const cardMetrics = await page.evaluate(() => Array.from(document.querySelectorAll('#card-area .card-slot img.card-front')).map(img => {
+                const rect = img.getBoundingClientRect();
+                return {
+                    src: img.currentSrc || img.src,
+                    complete: img.complete,
+                    naturalWidth: img.naturalWidth,
+                    width: Math.round(rect.width),
+                    height: Math.round(rect.height)
+                };
+            }));
+            expect(cardMetrics).toHaveLength(5);
+            for (const m of cardMetrics) {
+                expect(m.complete).toBe(true);
+                expect(m.naturalWidth).toBeGreaterThan(0);
+                expect(m.src.startsWith('blob:')).toBe(true);
+                expect(Math.abs(m.width - cardMetrics[0].width)).toBeLessThanOrEqual(2);
+                expect(Math.abs(m.height - cardMetrics[0].height)).toBeLessThanOrEqual(2);
+            }
+
+            // Complete DRAW (losing hand on machine 1), then exercise fast repeat DEAL with zero card fetches.
+            await fx.setHolds([]);
+            const drawDone = fx.commandResponse('draw');
+            await page.locator('#btn-deal').click();
+            await drawDone;
+            await expect(page.locator('#btn-deal')).toBeEnabled({ timeout: 15000 });
+            const repeatDone = fx.commandResponse('repeat_deal');
+            await page.locator('#btn-deal').click();
+            await repeatDone;
+            await expect(page.locator('#btn-deal')).toBeEnabled({ timeout: 15000 });
+            expect(cardRequests.length).toBe(countBeforeDeal);
+
+            // Warm reload in same context -> CacheStorage serves all 53 cards with 0 network PNG fetches!
+            const countBeforeReload = cardRequests.length;
+            await page.reload();
+            await page.waitForFunction(() => window.CabinetImageCache?.getProgress?.().ready === true, null, { timeout: 20000 });
+            const warmProgress = await page.evaluate(() => window.CabinetImageCache.getProgress());
+            expect(warmProgress.loaded).toBe(53);
+            expect(warmProgress.failed).toBe(0);
+            expect(cardRequests.length).toBe(countBeforeReload);
+            expect(errors).toEqual([]);
+        } finally {
+            await context.close();
+        }
+    });
+
+    test('renders safe SVG fallback under broken card network and deals cleanly with disabled Cache API, reduced motion, and mobile viewport', async ({ browser }) => {
+        test.setTimeout(90000);
+        const context = await browser.newContext({ ...touchProfile, reducedMotion: 'reduce' });
+        await context.route(/fonts\.google|fonts\.gstatic/i, route => route.abort());
+        const page = await context.newPage();
+        const errors = [];
+        page.on('pageerror', err => errors.push(err.message));
+
+        // Disable browser Cache API before page scripts execute and abort card PNG fetches to exercise fallback + no deal deadlock.
+        await page.addInitScript(() => {
+            Object.defineProperty(window, 'caches', { value: undefined, configurable: true });
+        });
+        await page.route(/\/cards\/[^/]+\.png/i, route => route.abort('failed'));
+
+        try {
+            const fx = cabinetFixture(page, 2, 10000);
+            await fx.signIn();
+            await fx.openMachine(2);
+            await fx.fundMachine(2, 10000);
+
+            const betDone = fx.commandResponse('reserve_stake');
+            await page.locator('#btn-bet').click();
+            await betDone;
+            const dealDone = fx.commandResponse('deal');
+            await expect(page.locator('#btn-deal')).toBeEnabled();
+            await page.locator('#btn-deal').click();
+            await dealDone;
+            await expect(page.locator('#btn-deal')).toBeEnabled({ timeout: 15000 });
+
+            // Every dealt card must render the inline SVG fallback with non-zero dimensions (zero blank cards, zero deadlock).
+            const fallbackCards = await page.evaluate(() => Array.from(document.querySelectorAll('#card-area .card-slot img.card-front')).map(img => ({
+                src: img.currentSrc || img.src,
+                complete: img.complete,
+                naturalWidth: img.naturalWidth,
+                rectWidth: Math.round(img.getBoundingClientRect().width),
+                rectHeight: Math.round(img.getBoundingClientRect().height)
+            })));
+            expect(fallbackCards).toHaveLength(5);
+            for (const c of fallbackCards) {
+                expect(c.src.startsWith('data:image/svg+xml')).toBe(true);
+                expect(c.complete).toBe(true);
+                expect(c.naturalWidth).toBeGreaterThan(0);
+                expect(c.rectWidth).toBeGreaterThan(20);
+                expect(c.rectHeight).toBeGreaterThan(30);
+            }
+            expect(errors).toEqual([]);
+        } finally {
+            await context.close();
+        }
     });
 });

@@ -221,12 +221,32 @@ app.Use(async (context, next) =>
         "script-src 'self' 'unsafe-inline' https://www.gstatic.com; " +
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
         "connect-src 'self' ws: wss:; " +
-        "img-src 'self' data:; " +
+        "img-src 'self' data: blob:; " +
         "font-src 'self' https://fonts.gstatic.com; " +
         "frame-ancestors 'none'; " +
         "base-uri 'self'; " +
         "form-action 'self'";
 
+    await next();
+});
+
+app.Use(async (context, next) =>
+{
+    var path = context.Request.Path.Value ?? string.Empty;
+    if (context.Request.Query.ContainsKey("v")
+        && (path.StartsWith("/assets_hq/cards/", StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith("/assets/images/cards/", StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith("/assets/cards/", StringComparison.OrdinalIgnoreCase)))
+    {
+        context.Response.OnStarting(() =>
+        {
+            if (context.Response.StatusCode == StatusCodes.Status200OK)
+            {
+                context.Response.Headers.CacheControl = "public, max-age=31536000, immutable";
+            }
+            return Task.CompletedTask;
+        });
+    }
     await next();
 });
 
