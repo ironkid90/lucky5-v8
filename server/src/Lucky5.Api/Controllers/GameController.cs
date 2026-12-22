@@ -1,4 +1,4 @@
-﻿using Lucky5.Api.Models;
+using Lucky5.Api.Models;
 using Lucky5.Application.Contracts;
 using Lucky5.Application.Dtos;
 using Lucky5.Application.Requests;
@@ -93,9 +93,10 @@ public class GameController(IGameService gameService, IMachineStateNotifier mach
     [HttpPost("cabinet/command")]
     public async Task<ActionResult<ApiResponse<CabinetCommandResultDto>>> SubmitCabinetCommand([FromBody] CabinetCommandDto command, CancellationToken cancellationToken)
     {
+        var effectiveMachineId = command.MachineId > 0 ? command.MachineId : (command.CabinetId ?? 0);
         var result = await gameService.SubmitCabinetCommandAsync(UserId, command, cancellationToken);
-        if (result is { Accepted: true, Status: "accepted", Event: not null } && store?.UsesDurableSeats != true)
-            _ = machineStateNotifier.MachineStateChangedAsync(command.MachineId, UserId);
+        if (result is { Accepted: true, Status: "accepted", Event: not null } && effectiveMachineId > 0 && store?.UsesDurableSeats != true)
+            _ = machineStateNotifier.MachineStateChangedAsync(effectiveMachineId, UserId);
         var message = result.Accepted
             ? "OK"
             : (result.Error?.Message ?? result.Status);
@@ -109,9 +110,15 @@ public class GameController(IGameService gameService, IMachineStateNotifier mach
             errors,
             HttpContext.TraceIdentifier);
 
+        var isConflictError = !result.Accepted && result.Error?.Code is "STALE_STATE"
+            or "ROUND_CONFLICT"
+            or "RESERVATION_CONFLICT"
+            or "SESSION_MISMATCH"
+            or "CONCURRENT_WRITE_CONFLICT";
         return result.Status switch
         {
-            "stale_state" => Conflict(response),
+            "stale_state" or "conflict" => Conflict(response),
+            "duplicate" when isConflictError => Conflict(response),
             "invalid" or "rejected" or "requires_snapshot" => BadRequest(response),
             _ => result.Accepted ? Ok(response) : BadRequest(response)
         };

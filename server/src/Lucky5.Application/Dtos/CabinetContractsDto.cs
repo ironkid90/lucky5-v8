@@ -292,7 +292,11 @@ public sealed record CabinetCommandDto(
     [property: JsonPropertyName("sent_at_utc")]
     DateTime SentAtUtc,
     IReadOnlyDictionary<string, object?> Payload,
-    DateTime? Timestamp = null);
+    DateTime? Timestamp = null,
+    [property: JsonPropertyName("cabinet_id"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    int? CabinetId = null,
+    [property: JsonPropertyName("round_id"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    Guid? RoundId = null);
 
 public sealed record CabinetCommandResultDto(
     [property: JsonPropertyName("message_type")]

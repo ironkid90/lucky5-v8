@@ -2516,13 +2516,15 @@ body {
     .network-error-banner {
         display: none;
         position: absolute;
-        bottom: 8px;
+        top: 6px;
         left: 50%;
         transform: translateX(-50%);
         z-index: 10100; /* Layer 5: network error banner */
+        pointer-events: none;
         background: rgba(0, 0, 0, 0.85);
         color: #0ff;
-        padding: 8px 18px;
+        padding: 6px 12px;
+        max-width: calc(100% - 16px);
         border-radius: 4px;
         font-family: 'Press Start 2P', monospace;
         font-size: 8px;
@@ -2536,6 +2538,39 @@ body {
 
     .network-error-text {
         line-height: 1.5;
+    }
+
+    .network-error-banner[data-sync-state="offline"] {
+        border-color: #f0a000;
+        color: #ffd166;
+        animation: none;
+    }
+
+    .network-error-banner[data-sync-state="conflict"] {
+        border-color: #ff6b6b;
+        color: #ff9f9f;
+        animation: none;
+    }
+
+    .sync-retry-btn {
+        display: none;
+        pointer-events: auto;
+        background: #0ff;
+        color: #000;
+        border: none;
+        border-radius: 3px;
+        padding: 5px 10px;
+        font-family: 'Press Start 2P', monospace;
+        font-size: 8px;
+        cursor: pointer;
+        min-height: 28px;
+    }
+
+    .sync-retry-btn:hover,
+    .sync-retry-btn:focus-visible {
+        background: #fff;
+        outline: 2px solid #ff0;
+        outline-offset: 1px;
     }
 
     .sync-spinner {
