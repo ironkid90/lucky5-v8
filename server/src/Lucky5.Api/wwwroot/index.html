@@ -222,11 +222,14 @@
                         <div class="admin-stat-card"><span>MACHINES</span><strong id="admin-stat-machines">--</strong></div>
                     </div>
                 </div>
+                <div id="admin-role-banner" class="admin-section-help" role="status" aria-live="polite" style="padding:8px 10px;margin:8px 0;border:1px solid #5a6a7a;border-radius:4px;background:#10161f;color:#ffd98a;">ROLE: LOADING...</div>
                 <div class="admin-subnav-tabs" role="tablist">
                                     <button class="admin-tab-btn is-active" data-tab="dashboard">DASHBOARD</button>
                                     <button class="admin-tab-btn" data-tab="players">PLAYERS</button>
                                     <button class="admin-tab-btn" data-tab="agents">AGENTS</button>
                                     <button class="admin-tab-btn" data-tab="machines">MACHINES</button>
+                                    <button class="admin-tab-btn" data-tab="rounds">ROUND INSPECTOR</button>
+                                    <button class="admin-tab-btn" data-tab="agent-tools">AGENT TOOLS</button>
                                     <button class="admin-tab-btn" data-tab="audit">AUDIT LOG</button>
                                 </div>
 
@@ -262,10 +265,10 @@
                         <input id="admin-user-search" placeholder="SEARCH USERNAME" class="admin-input-lite" style="flex:1;min-width:120px;">
                         <button class="lobby-btn wallet-action-btn" id="admin-user-search-btn">SEARCH</button>
                         <button class="lobby-btn wallet-action-btn" id="admin-user-refresh-btn">ALL</button>
-                        <button class="lobby-btn wallet-action-btn" id="admin-create-user-btn" style="background:#28a745;">+ NEW USER</button>
+                        <button class="lobby-btn wallet-action-btn" id="admin-create-user-btn" data-admin-write style="background:#28a745;">+ NEW USER</button>
                     </div>
                     <div class="wallet-deposit-withdraw" style="margin-top:6px;gap:6px;align-items:center;">
-                        <button class="lobby-btn wallet-action-btn" id="admin-bulk-assign-btn" style="font-size:11px;">ASSIGN SELECTED TO AGENT</button>
+                        <button class="lobby-btn wallet-action-btn" id="admin-bulk-assign-btn" data-admin-write style="font-size:11px;">ASSIGN SELECTED TO AGENT</button>
                         <span id="admin-selected-count" style="font-size:11px;color:#aaa;">0 selected</span>
                     </div>
                     <div id="admin-users-list" class="wallet-history-list"></div>
@@ -275,13 +278,13 @@
                 <div id="admin-pane-agents" class="admin-tab-pane" style="display:none;">
                     <div class="wallet-history-title">AGENTS & CREDIT POOLS</div>
                     <div class="admin-section-help">Create field agents, load their credit pool, or assign players for managed usage.</div>
-                    <div class="wallet-deposit-withdraw">
+                    <div class="wallet-deposit-withdraw" data-admin-write>
                         <input id="admin-agent-name" placeholder="AGENT NAME" class="admin-input-lite" style="flex:1;min-width:130px;">
                         <input id="admin-agent-code" placeholder="CODE" class="admin-input-lite" style="flex:0 0 90px;min-width:0;">
                         <input id="admin-agent-phone" placeholder="PHONE" class="admin-input-lite" style="flex:1;min-width:120px;">
                     </div>
                     <div class="wallet-deposit-withdraw">
-                        <button class="lobby-btn wallet-action-btn" id="admin-agent-create-btn" style="flex:1;">CREATE AGENT</button>
+                        <button class="lobby-btn wallet-action-btn" id="admin-agent-create-btn" data-admin-write style="flex:1;">CREATE AGENT</button>
                         <button class="lobby-btn wallet-action-btn" id="admin-agent-refresh-btn" style="flex:1;">REFRESH AGENTS</button>
                     </div>
                     <div id="admin-agents-list" class="wallet-history-list"></div>
@@ -291,10 +294,50 @@
                 <div id="admin-pane-machines" class="admin-tab-pane" style="display:none;">
                     <div class="wallet-history-title">MACHINES & RTP FLOOR</div>
                     <div class="admin-section-help">Refresh cabinet health, current credits, and configured return targets before floor changes.</div>
+                    <div class="wallet-history-title" style="margin-top:10px;">MACHINE OVERVIEW (CONFIG / CONNECTIONS / LIABILITIES / DEPLOYED SHA)</div>
+                    <div id="admin-machine-overview-list" class="wallet-history-list"></div>
+                    <div class="wallet-history-title" style="margin-top:10px;">SAFE QA ACTIONS (ADMIN ONLY — CONFIRMATION + AUDIT REASON REQUIRED)</div>
+                    <div class="wallet-deposit-withdraw" style="flex-wrap:wrap;gap:6px;">
+                        <input id="qa-machine-id" placeholder="MACHINE ID (1-3)" class="admin-input-lite" style="flex:0 0 120px;">
+                        <input id="qa-target-user" placeholder="TARGET USER GUID (SEED)" class="admin-input-lite" style="flex:1;min-width:180px;">
+                        <input id="qa-amount" placeholder="SEED AMOUNT" class="admin-input-lite" style="flex:0 0 120px;">
+                    </div>
+                    <div class="wallet-deposit-withdraw" style="flex-wrap:wrap;gap:6px;margin-top:6px;">
+                        <input id="qa-reason" placeholder="AUDIT REASON (REQUIRED)" class="admin-input-lite" style="flex:1;min-width:180px;">
+                        <button class="lobby-btn wallet-action-btn" id="qa-temp-reset-btn" data-admin-write>TEMP RESET</button>
+                        <button class="lobby-btn wallet-action-btn" id="qa-seed-credits-btn" data-admin-write>SEED SIM CREDITS</button>
+                        <button class="lobby-btn wallet-action-btn" id="qa-cabinet-disable-btn" data-admin-write>DISABLE CABINET</button>
+                        <button class="lobby-btn wallet-action-btn" id="qa-cabinet-enable-btn" data-admin-write>ENABLE CABINET</button>
+                    </div>
                     <div class="wallet-deposit-withdraw">
                         <button class="lobby-btn wallet-action-btn" id="admin-machine-refresh-btn" style="flex:1;">REFRESH MACHINES</button>
                     </div>
                     <div id="admin-machines-list" class="wallet-history-list"></div>
+                                    </div>
+
+                                    <!-- SUBPAGE 3B: ROUND INSPECTOR -->
+                                    <div id="admin-pane-rounds" class="admin-tab-pane" style="display:none;">
+                                        <div class="wallet-history-title">ROUND INSPECTOR &amp; RECORDED-FACT REPLAY</div>
+                                        <div class="admin-section-help">Inspect command sequence, state versions, debits, awards, double-up chain, TAKE HALF postings, retries and reconnects. Replay completed rounds strictly from recorded facts.</div>
+                                        <div class="wallet-deposit-withdraw" style="flex-wrap:wrap;gap:6px;">
+                                            <input id="admin-round-id" placeholder="ROUND GUID" class="admin-input-lite" style="flex:1;min-width:200px;">
+                                            <button class="lobby-btn wallet-action-btn" id="admin-round-inspect-btn">INSPECT</button>
+                                            <button class="lobby-btn wallet-action-btn" id="admin-round-refresh-btn">RECENT ROUNDS</button>
+                                        </div>
+                                        <div id="admin-round-detail" class="wallet-history-list" style="display:none;"></div>
+                                        <div id="admin-rounds-list" class="wallet-history-list" style="max-height:300px;overflow-y:auto;"></div>
+                                    </div>
+
+                                    <!-- SUBPAGE 3C: AGENT TOOLS / REGISTRY -->
+                                    <div id="admin-pane-agent-tools" class="admin-tab-pane" style="display:none;">
+                                        <div class="wallet-history-title">AGENT ORCHESTRATION REGISTRY</div>
+                                        <div class="admin-section-help">Registered agents with capabilities, one owner per branch/task, leases and heartbeats, branch/SHA, latest evidence, blocker state, duplicate-work detection, and pause/resume/stop controls. Secrets are redacted.</div>
+                                        <div class="wallet-deposit-withdraw">
+                                            <button class="lobby-btn wallet-action-btn" id="admin-agent-tools-refresh-btn" style="flex:1;">REFRESH AGENT REGISTRY</button>
+                                        </div>
+                                        <div id="admin-agent-tools-list" class="wallet-history-list"></div>
+                                        <div class="wallet-history-title" style="margin-top:10px;">AGENT REGISTRY AUDIT TRAIL</div>
+                                        <div id="admin-agent-tools-audit" class="wallet-history-list" style="max-height:260px;overflow-y:auto;"></div>
                                     </div>
 
                                     <!-- SUBPAGE 4: AUDIT LOG -->
@@ -303,6 +346,7 @@
                                         <div class="admin-section-help">Track all admin actions: user creation, role changes, credit/debit operations, machine resets.</div>
                                         <div class="wallet-deposit-withdraw">
                                             <button class="lobby-btn wallet-action-btn" id="admin-audit-refresh-btn" style="flex:1;">REFRESH AUDIT LOG</button>
+                                            <button class="lobby-btn wallet-action-btn" id="admin-audit-export-redacted-btn" style="flex:1;">EXPORT REDACTED AUDIT CSV</button>
                                         </div>
                                         <div id="admin-audit-list" class="wallet-history-list" style="max-height:500px;overflow-y:auto;"></div>
                                     </div>
@@ -532,6 +576,7 @@
     <script src="/js/cabinet-feel-vnext.js?v=1"></script>
     <script src="/js/cabinet-a11y-hud.js?v=1"></script>
     <script src="/js/game.js?v=64"></script>
+    <script src="/js/cabinet-admin-vnext.js?v=1"></script>
     <script src="/js/cabinet-stage-vnext.js?v=21"></script>
     <script src="/js/cabinet-pace-vnext.js?v=4"></script>
     <script src="/js/cabinet-firebase.js?v=1"></script>

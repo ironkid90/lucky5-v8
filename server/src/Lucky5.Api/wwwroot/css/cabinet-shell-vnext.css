@@ -428,3 +428,12 @@ body.menu-open::after {
         justify-content: flex-end;
     }
 }
+
+/* Milestone 6: admin console read-only role default */
+#admin-screen.admin-readonly [data-admin-write] {
+    display: none !important;
+}
+#admin-role-banner[data-read-only="true"] {
+    color: #ffe388 !important;
+    border-color: #9a7a2c !important;
+}

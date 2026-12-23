@@ -171,6 +171,13 @@ public class InMemoryDataStoreAdapter : IDataStore
         return Task.FromResult(machine);
     }
 
+    public Task UpdateMachineAsync(Machine machine)
+    {
+        _store.Machines[machine.Id] = machine;
+        _store.MachinesList = _store.Machines.Values.ToList();
+        return Task.CompletedTask;
+    }
+
     public Task<List<Offer>> GetOffersAsync()
     {
         return Task.FromResult(_store.Offers.ToList());
@@ -432,6 +439,28 @@ public class InMemoryDataStoreAdapter : IDataStore
             .Take(Math.Max(0, maxCount))
             .ToArray();
 
+        return Task.FromResult<IReadOnlyList<CabinetEventRecord>>(records);
+    }
+
+    public Task<IReadOnlyList<CabinetCommandRecord>> ListCabinetCommandRecordsAsync(int machineId, int take)
+    {
+        var bounded = Math.Clamp(take, 1, 1000);
+        var records = _store.CabinetCommandRecords.Values
+            .Where(record => record.MachineId == machineId)
+            .OrderByDescending(record => record.CreatedUtc)
+            .Take(bounded)
+            .ToArray();
+        return Task.FromResult<IReadOnlyList<CabinetCommandRecord>>(records);
+    }
+
+    public Task<IReadOnlyList<CabinetEventRecord>> ListCabinetEventRecordsAsync(int machineId, int take)
+    {
+        var bounded = Math.Clamp(take, 1, 1000);
+        var records = _store.CabinetEventRecords
+            .Where(record => record.MachineId == machineId)
+            .OrderByDescending(record => record.CreatedUtc)
+            .Take(bounded)
+            .ToArray();
         return Task.FromResult<IReadOnlyList<CabinetEventRecord>>(records);
     }
 
