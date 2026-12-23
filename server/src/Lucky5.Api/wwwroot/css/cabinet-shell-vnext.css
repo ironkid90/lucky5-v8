@@ -325,6 +325,7 @@ body.menu-open::after {
     justify-content: flex-start;
     width: min(82vw, 320px);
     max-height: min(72vh, 520px);
+    overflow-y: auto;
     gap: 10px;
     padding: 16px 14px 18px;
     background: linear-gradient(180deg, rgba(34, 18, 6, 0.97) 0%, rgba(10, 6, 2, 0.99) 100%);
