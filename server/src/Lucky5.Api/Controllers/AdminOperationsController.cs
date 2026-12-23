@@ -5,6 +5,7 @@ using System.Text;
 using Lucky5.Api.Models;
 using Lucky5.Application.Contracts;
 using Lucky5.Application.Dtos;
+using Lucky5.Domain.Game.CleanRoom;
 using Lucky5.Infrastructure.Services;
 using Microsoft.AspNetCore.Mvc;
 
@@ -79,7 +80,9 @@ public sealed class AdminOperationsController(
     {
         HttpContext.RequireAdminReadRole();
         var records = await auditService.ListRecentAsync(500, ct);
-        var csv = new StringBuilder("sequence,created_utc,actor_user_id,actor_role,action,target_type,target_id,machine_id,outcome,reason\r\n");
+        var profile = MachineProfileRegistry.Active;
+        var deployedSha = AdminOperationsService.GetDeployedSha();
+        var csv = new StringBuilder("sequence,created_utc,actor_user_id,actor_role,action,target_type,target_id,machine_id,outcome,reason,config_version,rng_version,paytable_version,deployed_sha\r\n");
         foreach (var row in records)
         {
             csv.AppendJoin(',',
@@ -92,7 +95,11 @@ public sealed class AdminOperationsController(
                 CsvCell.Quote(Redact(row.TargetId)),
                 row.MachineId?.ToString() ?? string.Empty,
                 CsvCell.Quote(Redact(row.Outcome)),
-                CsvCell.Quote(Redact(row.Reason)));
+                CsvCell.Quote(Redact(row.Reason)),
+                CsvCell.Quote(profile.Version),
+                CsvCell.Quote(profile.Rng.VersionId),
+                CsvCell.Quote(profile.PaytableVersion),
+                CsvCell.Quote(deployedSha));
             csv.Append("\r\n");
         }
         Response.Headers.CacheControl = "no-store";

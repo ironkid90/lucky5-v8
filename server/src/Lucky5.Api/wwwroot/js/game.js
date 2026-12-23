@@ -433,7 +433,23 @@ const transportClient = typeof Lucky5ApiClient !== 'undefined'
     ? new Lucky5ApiClient.ApiClient({ baseUrl: API, tokenProvider: () => token })
     : null;
 
+function reportApiErrorForAnalytics(method, error) {
+    if (!window.Lucky5Analytics?.captureError) return;
+    const status = Number(error?.status || 0);
+    const traceId = error?.traceId || error?.data?.traceId || error?.data?.TraceId || 'unavailable';
+    window.Lucky5Analytics.captureError(status, traceId, `api_${String(method || 'request').toLowerCase()}`);
+}
+
 async function apiCall(method, path, body, signal) {
+    try {
+        return await apiCallCore(method, path, body, signal);
+    } catch (error) {
+        reportApiErrorForAnalytics(method, error);
+        throw error;
+    }
+}
+
+async function apiCallCore(method, path, body, signal) {
     if (transportClient) return transportClient.request(method, path, body, { signal });
     const opts = {
         method,
