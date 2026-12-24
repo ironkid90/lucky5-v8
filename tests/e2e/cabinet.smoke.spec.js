@@ -2528,6 +2528,113 @@ test.describe('Milestone 6 admin, role separation, round inspector, QA actions a
     });
 });
 
+test.describe('Milestone 7 auditing, observability, analytics guardrails and privacy', () => {
+    test.skip(process.env.LUCKY5_BROWSER_FIXTURE !== '1', 'Requires the isolated Milestone 7 observability browser fixture');
+    test.use({ baseURL: 'http://127.0.0.1:5086' });
+
+    test('defaults analytics to no-op, enforces kill switch/sampling/redaction, emits structured error status/trace ID, and versions health reports', async ({ browser }) => {
+        test.setTimeout(90000);
+        const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+        await context.route(/fonts\.google|fonts\.gstatic/i, route => route.abort());
+        const page = await context.newPage();
+        const errors = [];
+        const externalAnalyticsRequests = [];
+        page.on('pageerror', error => errors.push(error.message));
+        page.on('request', request => {
+            try {
+                const url = new URL(request.url());
+                if (url.hostname !== '127.0.0.1' && /(?:posthog|analytics)/i.test(url.href)) {
+                    externalAnalyticsRequests.push(url.href);
+                }
+            } catch { /* ignore malformed request URL */ }
+        });
+
+        try {
+            await page.goto('/');
+            await page.waitForLoadState('networkidle').catch(() => {});
+            const defaultState = await page.evaluate(() => ({
+                enabled: window.Lucky5Analytics.isEnabled(),
+                killed: window.Lucky5Analytics.killSwitch(),
+                track: window.Lucky5Analytics.track('login_completed', { role: 'player' })
+            }));
+            expect(defaultState).toEqual({ enabled: false, killed: false, track: false });
+            expect(externalAnalyticsRequests).toEqual([]);
+
+            const guardrails = await page.evaluate(() => {
+                const calls = [];
+                window.posthog = { capture: (...args) => calls.push(args) };
+                window.LUCKY5_ANALYTICS_ENABLED = true;
+                window.Lucky5Analytics.setKillSwitch(true);
+                const killedTrack = window.Lucky5Analytics.track('login_completed', { role: 'player' });
+                const killedError = window.Lucky5Analytics.captureError(503, 'trace-killed', 'api_get');
+                window.Lucky5Analytics.setKillSwitch(false);
+                const allowedTrack = window.Lucky5Analytics.track('cash_out_completed', {
+                    amount: 100, wallet_balance: 200,
+                    username: 'private-user', email: 'private@example.test', token: 'secret-token'
+                });
+                const errorTrack = window.Lucky5Analytics.captureError(401, '0HN:TRACE-77', 'api_get');
+                const disallowedEvent = window.Lucky5Analytics.track('free_text_event', { reason: 'private note' });
+                return { killedTrack, killedError, allowedTrack, errorTrack, disallowedEvent, calls };
+            });
+            expect(guardrails.killedTrack).toBe(false);
+            expect(guardrails.killedError).toBe(false);
+            expect(guardrails.allowedTrack).toBe(true);
+            expect(guardrails.errorTrack).toBe(true);
+            expect(guardrails.disallowedEvent).toBe(false);
+            expect(guardrails.calls.length).toBe(2);
+            expect(guardrails.calls[0]).toEqual(['cash_out_completed', { amount: 100, wallet_balance: 200 }]);
+            expect(guardrails.calls[1]).toEqual(['client_error', { context: 'api_get', status_code: 401, trace_id: '0HN:TRACE-77' }]);
+
+            const fx = cabinetFixture(page, 1, 5000);
+            await fx.signIn();
+
+            // API error analytics capture includes status + trace ID, never personal content
+            const apiErrorCapture = await page.evaluate(async () => {
+                const calls = [];
+                window.posthog = { capture: (...args) => calls.push(args) };
+                window.LUCKY5_ANALYTICS_ENABLED = true;
+                window.Lucky5Analytics.setKillSwitch(false);
+                let caught;
+                try {
+                    await apiCall('GET', '/api/Admin/dashboard');
+                } catch (error) {
+                    caught = { status: error.status, traceId: error.traceId || error.data?.traceId || '', message: error.message };
+                }
+                return { caught, calls };
+            });
+            expect(apiErrorCapture.caught.status).toBe(401);
+            expect(apiErrorCapture.caught.traceId).toBeTruthy();
+            const clientError = apiErrorCapture.calls.find(call => call[0] === 'client_error');
+            expect(clientError).toBeTruthy();
+            expect(clientError[1].status_code).toBe(401);
+            expect(clientError[1].trace_id).toBe(apiErrorCapture.caught.traceId);
+            expect(clientError[1].context).toMatch(/^api_get$/);
+            expect(JSON.stringify(clientError[1])).not.toMatch(/tester|password|@|token=|secret/i);
+
+            // Structured server error response contains trace ID/status and no sensitive content
+            const rawError = await page.evaluate(async () => {
+                const response = await fetch('/api/Admin/dashboard');
+                return { status: response.status, body: await response.text() };
+            });
+            expect(rawError.status).toBe(401);
+            expect(rawError.body).toMatch(/TraceId/i);
+            expect(rawError.body).not.toMatch(/stack|Exception at|password|@lucky5/i);
+
+            // Versioned health/version report
+            const version = await page.evaluate(async () => (await fetch('/health/version')).json());
+            expect(version.commit_sha).toBeTruthy();
+            expect(version.config_version).toBeTruthy();
+            expect(version.rng_version).toBeTruthy();
+            expect(version.paytable_version).toBeTruthy();
+            expect(version.bonus_rule_version).toBeTruthy();
+            expect(version.profile_sha256).toMatch(/^[0-9a-f]{64}$/);
+            expect(errors).toEqual([]);
+        } finally {
+            await context.close();
+        }
+    });
+});
+
 test.describe('Milestone 3 auto-hold, BET and DEAL reliability', () => {
     test.skip(process.env.LUCKY5_BROWSER_FIXTURE !== '1', 'Requires the isolated Milestone 3 advice fixture');
     test.use({ baseURL: 'http://127.0.0.1:5083' });

@@ -5,6 +5,7 @@ using Lucky5.Application.Contracts;
 using Lucky5.Application.Dtos;
 using Lucky5.Application.Requests;
 using Lucky5.Domain.Entities;
+using Lucky5.Domain.Game.CleanRoom;
 using Microsoft.AspNetCore.Mvc;
 
 [ApiController]
@@ -41,12 +42,16 @@ public sealed class AdminController(
         var records = await auditService.ListRecentAsync(500, ct, filter);
         if (records.Count == 500)
             Response.Headers["X-Next-Audit-Before-Sequence"] = records[^1].SequenceNumber.ToString();
-        var csv = new System.Text.StringBuilder("sequence,created_utc,actor,role,action,target_type,target,machine,outcome,reason\r\n");
+        var profile = MachineProfileRegistry.Active;
+        var deployedSha = Lucky5.Infrastructure.Services.AdminOperationsService.GetDeployedSha();
+        var csv = new System.Text.StringBuilder("sequence,created_utc,actor,role,action,target_type,target,machine,outcome,reason,config_version,rng_version,paytable_version,deployed_sha\r\n");
         foreach (var row in records)
         {
             csv.AppendJoin(',', row.SequenceNumber.ToString(), row.CreatedUtc.ToString("O"), row.ActorUserId.ToString("D"),
                 CsvCell.Quote(row.ActorRole), CsvCell.Quote(row.Action), CsvCell.Quote(row.TargetType), CsvCell.Quote(row.TargetId),
-                row.MachineId?.ToString() ?? "", CsvCell.Quote(row.Outcome), CsvCell.Quote(row.Reason));
+                row.MachineId?.ToString() ?? "", CsvCell.Quote(row.Outcome), CsvCell.Quote(row.Reason),
+                CsvCell.Quote(profile.Version), CsvCell.Quote(profile.Rng.VersionId),
+                CsvCell.Quote(profile.PaytableVersion), CsvCell.Quote(deployedSha));
             csv.Append("\r\n");
         }
         return File(System.Text.Encoding.UTF8.GetBytes(csv.ToString()), "text/csv; charset=utf-8", "lucky5-audit.csv");
