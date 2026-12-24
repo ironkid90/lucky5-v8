@@ -7,6 +7,7 @@ using Lucky5.Domain.Entities;
 using Lucky5.Domain.Game.CleanRoom;
 using Lucky5.Infrastructure.Data.Repositories;
 using Lucky5.Infrastructure.Services;
+using Microsoft.Extensions.Configuration;
 using Xunit;
 
 public class AdminOperationsTests
@@ -72,6 +73,31 @@ public class AdminOperationsTests
         Assert.Equal("insufficient-sample", dashboard.ObservedRtpConfidenceStatus);
 
         ledger.RoundCount = dashboard.ObservedRtpMinimumSampleSize;
+        dashboard = await admin.GetDashboardAsync(CancellationToken.None);
+        Assert.True(dashboard.ObservedRtpSufficientSample);
+        Assert.Equal("minimum-sample-met", dashboard.ObservedRtpConfidenceStatus);
+    }
+
+    [Fact]
+    public async Task AdminDashboardUsesConfiguredMinimumObservedRtpSampleSize()
+    {
+        var store = new InMemoryDataStore();
+        var adapter = new InMemoryDataStoreAdapter(store);
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Game:MinimumObservedRtpSampleSize"] = "7" })
+            .Build();
+        var admin = new AdminService(store, persistence: adapter, configuration: configuration);
+        var ledger = store.MachineLedgers[1];
+        ledger.CapitalIn = 15_000m;
+        ledger.CapitalOut = 12_000m;
+        ledger.RoundCount = 6;
+
+        var dashboard = await admin.GetDashboardAsync(CancellationToken.None);
+        Assert.Equal(7, dashboard.ObservedRtpMinimumSampleSize);
+        Assert.False(dashboard.ObservedRtpSufficientSample);
+        Assert.Equal("insufficient-sample", dashboard.ObservedRtpConfidenceStatus);
+
+        ledger.RoundCount = 7;
         dashboard = await admin.GetDashboardAsync(CancellationToken.None);
         Assert.True(dashboard.ObservedRtpSufficientSample);
         Assert.Equal("minimum-sample-met", dashboard.ObservedRtpConfidenceStatus);

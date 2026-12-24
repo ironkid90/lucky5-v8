@@ -14,7 +14,7 @@
 - **Benchmark sample:** `30,000,000` hands/cabinet × `3` cabinets = `90,000,000` hands; `8` independent seeds per cabinet; elapsed `489.064s`.
 - **Benchmark artifact:** `artifacts/rtp-benchmark-30m-v3/rtp-benchmark-report.json`
 - **Service validation artifact:** `artifacts/rtp-service-validation-30m/extended-report.json` (+ `liability.csv`, `histories.csv`, `intervals.csv`, `manifest.json`)
-- **Service sampling plan:** `exploratory` (phase `holdout`, 50 histories/case × 500 hands/history, 1650 histories, 825,000 hands, 8 workers, elapsed 184.773s).
+- **Service sampling plan:** `exploratory` (phase `holdout`, 50 histories/case × 500 hands/history, 1650 histories, 825,000 hands, 8 workers, elapsed 151.568s).
 
 Commands actually executed (Release build):
 
@@ -40,7 +40,7 @@ Exit outcomes: benchmark `0`; live-service validation `0`; fixture checks `0`; t
 - **Chain length.** Number of double-up guesses resolved in one opened chain. Mean = total guesses / opened chains; max is over all histories (service) or seeds (benchmark).
 - **Worst machine drawdown.** Largest peak-to-trough decline of cumulative cabinet net (debits minus realized awards): across the strategy's hand sequence with seeds concatenated in seed order for the benchmark, and the worst single independent history for the service validation. It is measured from reconciled postings, not from a balance snapshot.
 - **Pending awards.** End-of-history outstanding `ActiveRounds.OutstandingAward` sum. Every history and benchmark hand settles atomically; all values are `0` and the service sampler throws if a history ends with any pending award.
-- **Exact remaining-deck probability and ties.** `Lucky5DoubleUpEngine.MeasureGuessProbabilities(dealer, visibleCards, options)` removes the dealer and every visible/revealed card from the standard 52-card deck and returns exact `RemainingCards`, `BigWinCards`, `SmallWinCards`, `TieCards`. Auto-win cards (5♠, or Aces under the Ace-safety rule) count in both win branches and never as ties. `ClassifyGuess` returns `Win`, `Tie` or `Lose`: equal ranks with no automatic win are ties and remain **losses** in live `ResolveGuess`. `LossCards(branch) = RemainingCards - WinCards(branch) - TieCards`. The sampler records the model at each guess using only cards visible at that moment (`seen`: current dealer, earlier challengers and switched dealers); it never reads unrevealed deck cards. `modeled_*` rates pool counts; `observed_*` rates are actual guess outcomes.
+- **Exact remaining-deck probability and ties.** `Lucky5DoubleUpEngine.MeasureGuessProbabilities(dealer, visibleCards, options)` removes the dealer and every visible/revealed card from the standard 52-card deck and returns exact `RemainingCards`, `BigWinCards`, `SmallWinCards`, `TieCards`. Auto-win cards (5♠, or Aces under the Ace-safety rule) count in both win branches and never as ties. `MeasureRemainingDeckProbabilities(dealer, remainingCards, options)` applies the same predicate to an explicit multiset and preserves duplicates. `ClassifyGuess` returns `Win`, `Tie` or `Lose`: equal ranks with no automatic win are ties and remain **losses** in live `ResolveGuess`. `LossCards(branch) = RemainingCards - WinCards(branch) - TieCards`. The sampler records the standard-deck model at each guess using only cards visible at that moment (`seen`: current dealer, earlier challengers and switched dealers); it never reads unrevealed deck cards. In the live service it also records `session_deck_*`: exact counts from the remaining multiset of the actual engine session deck after removing one copy of each revealed card (order never read). Production `MachinePolicy` pressure/recovery decks can remove Aces or 5♠ and duplicate middle ranks, so the actual remaining multiset can differ from standard 52 minus visible cards; `modified_session_deck_guesses` counts those guesses. `modeled_*` pools standard-deck counts, `session_deck_*` pools actual-remaining-deck counts, and `observed_*` rates are actual guess outcomes.
 
 ## 1. Signed fixed-RNG benchmark — 30,000,000 hands per cabinet
 
@@ -233,7 +233,7 @@ Each cabinet ran 200 live `GameService` hands for `Collect` and for `Mixed` (wit
 
 ## 2. Bounded live `GameService` validation (825,000 reconciled hands)
 
-- **Design:** 50 independent histories per cabinet × strategy, 500 hands per history, three seeded in-memory cabinets (Hamra/Beirut/VIP) and 11 strategies (`collect`, `mixed`, `ace`, `ace-split`, `aggressive`, `aggressive-split`, `visible`, `auto-hold`, `manual-override`, `ordinary-double-up`, `take-half`). Total `825,000` hands in `1,650` histories, elapsed `184.773s` with 8 workers (`4,465` reconciled hands/s aggregate; a single-worker pilot measured about 680 hands/s).
+- **Design:** 50 independent histories per cabinet × strategy, 500 hands per history, three seeded in-memory cabinets (Hamra/Beirut/VIP) and 11 strategies (`collect`, `mixed`, `ace`, `ace-split`, `aggressive`, `aggressive-split`, `visible`, `auto-hold`, `manual-override`, `ordinary-double-up`, `take-half`). Total `825,000` hands in `1,650` histories, elapsed `151.568s` with 8 workers (`5,443` reconciled hands/s aggregate; a single-worker pilot measured about 680 hands/s).
 - **Throughput and why 30M/cabinet was not run through the service:** at the measured single-worker rate, 90M reconciled service hands would take roughly 37 hours; even at the 8-worker aggregate rate it is multiple hours, before adding the full Phase A strategy matrix. The signed 30M/cabinet fixed-RNG benchmark supplies the large-sample coverage; this service validation supplies production-path ledger/wallet, chain, exposure and exact-probability evidence.
 - **Result:** every history reconciled (`wallet_ledger_reconciled = true` for all 33 cases), every case ends with `pending_awards = 0`, all award identities hold, and every wallet+ledger+machine identity holds. The output directory contains the full per-history `histories.csv` (frozen schema), `liability.csv` (extended columns), `intervals.csv`, `manifest.json` and `extended-report.json`.
 - **Caution:** with only 25,000 hands per case and adaptive `MachinePolicy` scaling plus jackpots/double-up, these exploratory RTPs are highly variable (for example `collect` ranges across cabinets in this sample). They are not policy estimates and **no 80% RTP claim** is made from them.
@@ -348,6 +348,8 @@ Each cabinet ran 200 live `GameService` hands for `Collect` and for `Mixed` (wit
 
 ### 2.4 Service exact remaining-deck probability and tie accounting
 
+Two exact models are reported side by side. The **standard-deck model** (`modeled_*`, also used by the fast benchmark) assumes the remaining deck is the standard 52 cards minus visible cards. The **actual session-deck model** (`session_deck_*`) counts the remaining multiset of the live engine session deck after removing one copy of every revealed card. Because production `MachinePolicy` can add/remove cards, `modified_session_deck_guesses` flags guesses whose actual remaining deck differs from the standard remaining deck; those guesses explain why observed live outcomes track `session_deck_*` rather than `modeled_*`.
+
 #### Cabinet 1
 
 | Strategy | Modeled guesses | Chosen Big | Chosen Small | Modeled win | Modeled tie | Modeled loss | Observed win | Observed tie | Observed loss | Avg remaining | Avg Big wins | Avg Small wins | Avg tie cards |
@@ -363,6 +365,22 @@ Each cabinet ran 200 live `GameService` hands for `Collect` and for `Mixed` (wit
 | manual-override | 0 | 0 | 0 | 0.00% | 0.00% | 0.00% | 0.00% | 0.00% | 0.00% | 0.000 | 0.000 | 0.000 | 0.000 |
 | ordinary-double-up | 6,049 | 3,187 | 2,862 | 74.85% | 5.41% | 19.74% | 76.06% | 6.25% | 17.69% | 51.000 | 28.100 | 27.767 | 2.761 |
 | take-half | 14,001 | 7,490 | 6,511 | 73.93% | 5.44% | 20.62% | 74.24% | 6.17% | 19.58% | 50.193 | 27.877 | 27.346 | 2.732 |
+
+Actual engine session-deck remaining multiset (exact; includes any MachinePolicy added/removed/duplicated cards):
+
+| Strategy | Modeled guesses | Modified deck guesses | Modified share | Session win | Session tie | Session loss | Observed win | Observed tie | Observed loss | Session avg remaining | Session avg Big wins | Session avg Small wins | Session avg ties |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| collect | 0 | 0 | 0.00% | 0.00% | 0.00% | 0.00% | 0.00% | 0.00% | 0.00% | 0.000 | 0.000 | 0.000 | 0.000 |
+| mixed | 3,009 | 2,726 | 90.59% | 76.13% | 5.79% | 18.08% | 76.37% | 5.38% | 18.25% | 50.229 | 27.807 | 27.026 | 2.911 |
+| ace | 395 | 334 | 84.56% | 100.00% | 0.00% | 0.00% | 100.00% | 0.00% | 0.00% | 52.557 | 52.557 | 52.557 | 0.000 |
+| ace-split | 404 | 339 | 83.91% | 100.00% | 0.00% | 0.00% | 100.00% | 0.00% | 0.00% | 52.525 | 52.525 | 52.525 | 0.000 |
+| aggressive | 15,705 | 13,466 | 85.74% | 73.10% | 7.06% | 19.85% | 72.57% | 7.44% | 19.99% | 43.566 | 22.873 | 22.005 | 3.074 |
+| aggressive-split | 16,361 | 15,134 | 92.50% | 74.67% | 6.03% | 19.30% | 74.05% | 6.50% | 19.45% | 47.984 | 26.580 | 25.584 | 2.894 |
+| visible | 16,800 | 13,257 | 78.91% | 77.18% | 6.37% | 16.46% | 76.85% | 6.67% | 16.48% | 45.196 | 24.153 | 23.645 | 2.878 |
+| auto-hold | 0 | 0 | 0.00% | 0.00% | 0.00% | 0.00% | 0.00% | 0.00% | 0.00% | 0.000 | 0.000 | 0.000 | 0.000 |
+| manual-override | 0 | 0 | 0.00% | 0.00% | 0.00% | 0.00% | 0.00% | 0.00% | 0.00% | 0.000 | 0.000 | 0.000 | 0.000 |
+| ordinary-double-up | 6,049 | 5,628 | 93.04% | 76.20% | 6.04% | 17.76% | 76.06% | 6.25% | 17.69% | 48.704 | 26.749 | 26.059 | 2.939 |
+| take-half | 14,001 | 12,962 | 92.58% | 74.84% | 6.01% | 19.14% | 74.24% | 6.17% | 19.58% | 48.441 | 26.791 | 25.871 | 2.914 |
 
 #### Cabinet 2
 
@@ -380,6 +398,22 @@ Each cabinet ran 200 live `GameService` hands for `Collect` and for `Mixed` (wit
 | ordinary-double-up | 5,987 | 3,173 | 2,814 | 75.29% | 5.41% | 19.30% | 75.98% | 6.01% | 18.01% | 51.000 | 28.213 | 27.782 | 2.760 |
 | take-half | 14,012 | 7,458 | 6,554 | 74.55% | 5.38% | 20.07% | 75.11% | 5.81% | 19.08% | 50.186 | 27.943 | 27.779 | 2.700 |
 
+Actual engine session-deck remaining multiset (exact; includes any MachinePolicy added/removed/duplicated cards):
+
+| Strategy | Modeled guesses | Modified deck guesses | Modified share | Session win | Session tie | Session loss | Observed win | Observed tie | Observed loss | Session avg remaining | Session avg Big wins | Session avg Small wins | Session avg ties |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| collect | 0 | 0 | 0.00% | 0.00% | 0.00% | 0.00% | 0.00% | 0.00% | 0.00% | 0.000 | 0.000 | 0.000 | 0.000 |
+| mixed | 3,003 | 2,842 | 94.64% | 76.84% | 5.59% | 17.57% | 75.82% | 6.36% | 17.82% | 50.900 | 28.665 | 28.033 | 2.846 |
+| ace | 426 | 393 | 92.25% | 100.00% | 0.00% | 0.00% | 100.00% | 0.00% | 0.00% | 52.784 | 52.784 | 52.784 | 0.000 |
+| ace-split | 433 | 406 | 93.76% | 100.00% | 0.00% | 0.00% | 100.00% | 0.00% | 0.00% | 52.815 | 52.815 | 52.815 | 0.000 |
+| aggressive | 15,716 | 13,832 | 88.01% | 72.53% | 7.33% | 20.15% | 72.07% | 7.49% | 20.44% | 42.634 | 22.033 | 21.244 | 3.123 |
+| aggressive-split | 16,664 | 14,687 | 88.14% | 75.11% | 5.77% | 19.12% | 75.14% | 5.83% | 19.02% | 49.079 | 27.477 | 26.667 | 2.830 |
+| visible | 16,631 | 12,392 | 74.51% | 77.11% | 6.13% | 16.75% | 76.89% | 6.40% | 16.71% | 46.486 | 24.868 | 24.400 | 2.851 |
+| auto-hold | 0 | 0 | 0.00% | 0.00% | 0.00% | 0.00% | 0.00% | 0.00% | 0.00% | 0.000 | 0.000 | 0.000 | 0.000 |
+| manual-override | 0 | 0 | 0.00% | 0.00% | 0.00% | 0.00% | 0.00% | 0.00% | 0.00% | 0.000 | 0.000 | 0.000 | 0.000 |
+| ordinary-double-up | 5,987 | 5,465 | 91.28% | 76.09% | 5.84% | 18.07% | 75.98% | 6.01% | 18.01% | 49.926 | 27.590 | 26.800 | 2.918 |
+| take-half | 14,012 | 12,593 | 89.87% | 75.28% | 5.79% | 18.93% | 75.11% | 5.81% | 19.08% | 49.269 | 27.437 | 26.923 | 2.852 |
+
 #### Cabinet 3
 
 | Strategy | Modeled guesses | Chosen Big | Chosen Small | Modeled win | Modeled tie | Modeled loss | Observed win | Observed tie | Observed loss | Avg remaining | Avg Big wins | Avg Small wins | Avg tie cards |
@@ -396,12 +430,28 @@ Each cabinet ran 200 live `GameService` hands for `Collect` and for `Mixed` (wit
 | ordinary-double-up | 5,892 | 3,062 | 2,830 | 75.76% | 5.40% | 18.84% | 76.73% | 6.47% | 16.80% | 51.000 | 27.854 | 28.223 | 2.754 |
 | take-half | 13,833 | 7,362 | 6,471 | 74.85% | 5.37% | 19.77% | 75.65% | 6.03% | 18.33% | 50.182 | 27.872 | 27.940 | 2.696 |
 
+Actual engine session-deck remaining multiset (exact; includes any MachinePolicy added/removed/duplicated cards):
+
+| Strategy | Modeled guesses | Modified deck guesses | Modified share | Session win | Session tie | Session loss | Observed win | Observed tie | Observed loss | Session avg remaining | Session avg Big wins | Session avg Small wins | Session avg ties |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| collect | 0 | 0 | 0.00% | 0.00% | 0.00% | 0.00% | 0.00% | 0.00% | 0.00% | 0.000 | 0.000 | 0.000 | 0.000 |
+| mixed | 2,921 | 2,742 | 93.87% | 76.62% | 5.64% | 17.74% | 77.06% | 5.82% | 17.12% | 50.782 | 28.300 | 28.080 | 2.865 |
+| ace | 406 | 382 | 94.09% | 100.00% | 0.00% | 0.00% | 100.00% | 0.00% | 0.00% | 52.813 | 52.813 | 52.813 | 0.000 |
+| ace-split | 407 | 385 | 94.59% | 100.00% | 0.00% | 0.00% | 100.00% | 0.00% | 0.00% | 52.848 | 52.848 | 52.848 | 0.000 |
+| aggressive | 15,478 | 14,044 | 90.74% | 72.60% | 7.55% | 19.85% | 71.89% | 8.52% | 19.60% | 41.809 | 21.477 | 20.727 | 3.155 |
+| aggressive-split | 16,190 | 14,611 | 90.25% | 75.51% | 5.71% | 18.78% | 75.31% | 6.19% | 18.50% | 49.288 | 27.467 | 27.229 | 2.814 |
+| visible | 16,523 | 12,930 | 78.25% | 76.94% | 6.33% | 16.73% | 76.96% | 6.48% | 16.56% | 45.689 | 24.196 | 23.754 | 2.891 |
+| auto-hold | 0 | 0 | 0.00% | 0.00% | 0.00% | 0.00% | 0.00% | 0.00% | 0.00% | 0.000 | 0.000 | 0.000 | 0.000 |
+| manual-override | 0 | 0 | 0.00% | 0.00% | 0.00% | 0.00% | 0.00% | 0.00% | 0.00% | 0.000 | 0.000 | 0.000 | 0.000 |
+| ordinary-double-up | 5,892 | 5,430 | 92.16% | 76.53% | 5.76% | 17.70% | 76.73% | 6.47% | 16.80% | 50.272 | 27.500 | 27.513 | 2.897 |
+| take-half | 13,833 | 12,743 | 92.12% | 75.57% | 5.72% | 18.70% | 75.65% | 6.03% | 18.33% | 49.636 | 27.671 | 27.357 | 2.840 |
+
 ## 3. Findings and limits
 
 - **No live payout or policy changes were made.** `EngineConfig`, `MachinePolicy` live tuning, the paytable, and live double-up resolution semantics are unchanged. The only production-domain additions are pure observation helpers in `Lucky5DoubleUpEngine` (`ClassifyGuess`, `MeasureGuessProbabilities` and the `DoubleUpGuessOutcome`/`DoubleUpGuessProbability` types) that mirror the existing private predicate without changing `ResolveGuess`.
 - **Fixed-RNG benchmark headline findings (30M/cabinet):** the fixed Lebanese base game without bonuses is about 89% RTP across strategies and cabinets (in line with the prior signed 10M/cabinet report). Progressive jackpot premiums and the super-fair double-up step (Ace auto-win both ways + challenger 5♠, plus 5♠ switch protection) drive strategy RTP far above 100% for double-up strategies. The spread between collect-only (~97–141% across cabinets in this sample), ordinary double-up, TAKE HALF, aggressive double-up and the other strategies is shown in §1.2–§1.3. This is a property of the fixed rules, not a calibration target.
 - **All 32 hold masks** were sampled at ~937,500 hands per mask per cabinet; `00000` through `11111` all appear in §1.5 with no missing mask. Mask RTP without bonuses varies only by sampling noise around the base-game rate.
-- **Exact probability accounting agrees with observed live resolutions.** In both benchmark and live-service rows the pooled modeled win/tie/loss rates are close to the observed guess outcomes (see §1.4 and §2.4). Ties are ~5% of guesses in the benchmark aggregate and are treated as losses by `ResolveGuess`, which is why the live observed loss rate includes the tie rate.
+- **Exact probability accounting agrees with observed resolutions when the correct remaining deck is used.** In the fixed-RNG benchmark the double-up deck is a uniform standard 52-card shuffle, so the standard-deck model matches observed outcomes closely (§1.4). In the live service the standard-deck model understates ties for longer chains because `MachinePolicy.BuildDoubleUpPlayDeck` removes auto-win cards and duplicates middle ranks under pressure/recovery; the actual session-deck model, built from the remaining multiset of the engine session deck without reading order, matches observed win/tie/loss rates closely in §2.4. For example, cabinet 1 `aggressive` had observed tie rate near the session-deck model rather than the ~5.5% standard-deck tie rate; the exact per-case comparison is in the tables. Ties are treated as losses by `ResolveGuess`, which is why the observed loss rate includes the tie rate.
 - **Liability statistics are exact empirical statistics over the sampled hands**, not parametric fits: max/mean chain length, P95/P99 per-hand peak exposure, max exposure, pending awards (0) and worst machine drawdown. The definition of exposure and drawdown is repeated in §Scope; larger exposure/drawdown for aggressive and TAKE HALF strategies reflects their longer chains and larger at-risk amounts.
 - **Limitations of the fixed-RNG benchmark:** uniform shuffle (no `MachinePolicy` double-up deck pressure and no GameService payout scaling), no double-up five-card board bonuses, simplified threshold ceiling rather than full machine-credit/wallet state, and no wallet settlement. Its strategy spread is therefore not a full-service RTP estimate.
 - **Limitations of the live-service validation:** 825,000 hands (25,000 per cabinet/strategy) is far below 30M/cabinet and is exploratory; adaptive payout scaling and rare jackpot/DU events make case RTPs volatile. It validates the production path's ledger, wallet settlement, awards separation, chain/exposure accounting and exact probability accounting, not a long-run RTP level.
