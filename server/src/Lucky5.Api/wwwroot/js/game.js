@@ -640,7 +640,7 @@ window.advanceTime = function advanceTime(ms) {
 
 function setActiveScreen(screenName) {
     debugLog('setActiveScreen', { screenName });
-    if (screenName === 'admin' && currentRole !== 'admin') {
+    if (screenName === 'admin' && !(window.CabinetAdminVNext?.hasAdminConsoleAccess?.() ?? (currentRole === 'admin'))) {
         screenName = 'lobby';
     }
     ['lobby','wallet','admin','game'].forEach(name => {
@@ -704,7 +704,7 @@ function setMenuPanelOpen(isOpen) {
 window.setMenuPanelOpen = setMenuPanelOpen;
 
 function activateShellScreen(screenName, navTarget = screenName === 'game' ? null : screenName) {
-    if (screenName === 'admin' && currentRole !== 'admin') {
+    if (screenName === 'admin' && !(window.CabinetAdminVNext?.hasAdminConsoleAccess?.() ?? (currentRole === 'admin'))) {
         screenName = 'lobby';
         navTarget = 'lobby';
     }
@@ -4397,7 +4397,8 @@ function updateLobbyUsername() {
     const el = document.getElementById('lobby-username');
     if (el) el.textContent = currentUsername.toUpperCase() || 'PLAYER';
     const navAdmin = document.getElementById('nav-admin');
-    if (navAdmin) navAdmin.style.display = currentRole === 'admin' ? '' : 'none';
+    const canOpenAdmin = window.CabinetAdminVNext?.hasAdminConsoleAccess?.() ?? (currentRole === 'admin');
+    if (navAdmin) navAdmin.style.display = canOpenAdmin ? '' : 'none';
     const resetBtn = document.getElementById('btn-reset-machine');
     if (resetBtn) resetBtn.style.display = currentRole === 'admin' ? '' : 'none';
 }
@@ -4809,9 +4810,16 @@ function updateAdminStats() {
     if (statMachines) statMachines.textContent = formatNum(adminMachines.length || 0);
 }
 
-function showAdmin() {
-    if (currentRole !== 'admin') return;
+async function showAdmin() {
+    if (!(window.CabinetAdminVNext?.hasAdminConsoleAccess?.() ?? (currentRole === 'admin'))) return;
     activateShellScreen('admin', 'admin');
+    if (window.CabinetAdminVNext?.refreshRoleAndUi) {
+        const info = await window.CabinetAdminVNext.refreshRoleAndUi();
+        if (info.role === 'tester') {
+            loadAdminMachines();
+            return;
+        }
+    }
     loadAdminDashboard();
 }
 
@@ -4840,7 +4848,7 @@ async function loadAdminUsers(query = '') {
 
             row.innerHTML = `
                 <div style="display:flex;align-items:center;margin-right:8px;">
-                    <input type="checkbox" class="admin-user-checkbox" data-user-id="${user.userId}" style="width:16px;height:16px;cursor:pointer;">
+                    <input type="checkbox" class="admin-user-checkbox" data-user-id="${user.userId}" data-admin-write style="width:16px;height:16px;cursor:pointer;">
                 </div>
                 <div class="wallet-history-info" style="flex:1;">
                     <div class="wallet-history-type">
@@ -4853,12 +4861,12 @@ async function loadAdminUsers(query = '') {
                 </div>
                 <div class="admin-row-actions" style="display:flex;flex-direction:column;gap:4px;">
                     <div style="display:flex;gap:4px;">
-                        <button class="lobby-btn lobby-btn-sm" data-credit="${user.userId}">+CREDIT</button>
-                        <button class="lobby-btn lobby-btn-sm" data-debit="${user.userId}">-DEBIT</button>
+                        <button class="lobby-btn lobby-btn-sm" data-credit="${user.userId}" data-admin-write>+CREDIT</button>
+                        <button class="lobby-btn lobby-btn-sm" data-debit="${user.userId}" data-admin-write>-DEBIT</button>
                     </div>
                     <div style="display:flex;gap:4px;">
-                        <button class="lobby-btn lobby-btn-sm" data-role="${user.userId}" data-current-role="${user.role || 'Player'}">ROLE</button>
-                        <button class="lobby-btn lobby-btn-sm" data-assign-agent="${user.userId}">AGENT</button>
+                        <button class="lobby-btn lobby-btn-sm" data-role="${user.userId}" data-current-role="${user.role || 'Player'}" data-admin-write>ROLE</button>
+                        <button class="lobby-btn lobby-btn-sm" data-assign-agent="${user.userId}" data-admin-write>AGENT</button>
                         <button class="lobby-btn lobby-btn-sm" data-view-user="${user.userId}" style="background:#1565c0;">VIEW</button>
                     </div>
                 </div>
@@ -4875,6 +4883,7 @@ async function loadAdminUsers(query = '') {
         wrap.querySelectorAll('[data-assign-agent]').forEach(btn => btn.addEventListener('click', () => adminAssignSingleUserToAgent(btn.dataset.assignAgent)));
         wrap.querySelectorAll('[data-view-user]').forEach(btn => btn.addEventListener('click', () => adminViewPlayerDetail(btn.dataset.viewUser)));
         updateAdminStats();
+        window.CabinetAdminVNext?.applyRoleUi?.();
     } catch (e) {
         wrap.innerHTML = `<div class="wallet-history-empty">${escapeHtml(e.message)}</div>`;
     }
@@ -4963,7 +4972,7 @@ async function loadAdminAgents() {
                     <div class="wallet-history-date">CREATED ${formatTransactionDate(agent.createdUtc)}</div>
                 </div>
                 <div class="admin-row-actions">
-                    <button class="lobby-btn lobby-btn-sm" data-agent-credit="${agent.id}">+LOAD</button>
+                    <button class="lobby-btn lobby-btn-sm" data-agent-credit="${agent.id}" data-admin-write>+LOAD</button>
                     <button class="lobby-btn lobby-btn-sm" data-agent-view-users="${agent.id}">VIEW PLAYERS</button>
                 </div>
             `;
@@ -4972,6 +4981,7 @@ async function loadAdminAgents() {
         wrap.querySelectorAll('[data-agent-credit]').forEach(btn => btn.addEventListener('click', () => loadCreditForAgent(btn.dataset.agentCredit)));
         wrap.querySelectorAll('[data-agent-view-users]').forEach(btn => btn.addEventListener('click', () => viewAgentUsers(btn.dataset.agentViewUsers)));
         updateAdminStats();
+        window.CabinetAdminVNext?.applyRoleUi?.();
     } catch (e) {
         wrap.innerHTML = `<div class="wallet-history-empty">${escapeHtml(e.message)}</div>`;
     }
@@ -5085,7 +5095,7 @@ async function adminCreateUser() {
             { placeholder: 'USERNAME', value: '', validate: v => v && v.trim().length >= 3 && /^[a-zA-Z0-9_\-]+$/.test(v.trim()) ? null : 'Username required (3-30 chars, alphanumeric)' },
             { placeholder: 'PASSWORD', value: '', validate: v => v && v.length >= 6 ? null : 'Password required (min 6 chars)' },
             { placeholder: 'EMAIL (OPTIONAL)', value: '', validate: v => !v.trim() || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim()) ? null : 'Invalid email format' },
-            { placeholder: 'ROLE (Player / Agent / Admin)', value: 'Player', validate: v => ['Player', 'Agent', 'Admin'].includes(v.trim()) ? null : 'Role must be Player, Agent, or Admin' }
+            { placeholder: 'ROLE (Player / Agent / Admin / Auditor / Tester)', value: 'Player', validate: v => ['Player', 'Agent', 'Admin', 'Auditor', 'Tester'].includes(v.trim()) ? null : 'Role must be Player, Agent, Admin, Auditor, or Tester' }
         ],
         confirmText: 'CREATE',
         cancelText: 'CANCEL'
@@ -5302,10 +5312,10 @@ async function adminBulkAssignAgent() {
 async function adminSetUserRole(userId, currentRole) {
     const newRole = await customPrompt(
         'SET USER ROLE',
-        `Current role: ${currentRole}\nEnter new role (Player / Agent / Admin):`,
+        `Current role: ${currentRole}\nEnter new role (Player / Agent / Admin / Auditor / Tester):`,
         currentRole,
         false,
-        v => ['Player', 'Agent', 'Admin'].includes(v.trim()) ? null : 'Role must be Player, Agent, or Admin'
+        v => ['Player', 'Agent', 'Admin', 'Auditor', 'Tester'].includes(v.trim()) ? null : 'Role must be Player, Agent, Admin, Auditor, or Tester'
     );
     if (!newRole) return;
     try {
@@ -5347,6 +5357,7 @@ async function adminAssignSingleUserToAgent(userId) {
 async function loadAdminMachines() {
     const wrap = document.getElementById('admin-machines-list');
     if (!wrap) return;
+    window.CabinetAdminVNext?.loadAdminMachineOverview?.();
     wrap.innerHTML = '<div class="wallet-history-empty">LOADING MACHINES...</div>';
     try {
         adminMachines = await apiCall('GET', GAME_CONFIG.api.adminMachines);
@@ -5376,7 +5387,7 @@ async function loadAdminMachines() {
                     ${sessionsHtml}
                 </div>
                 <div class="admin-row-actions">
-                    <button class="lobby-btn lobby-btn-sm" data-reset-machine="${machine.machineId}">RESET</button>
+                    <button class="lobby-btn lobby-btn-sm" data-reset-machine="${machine.machineId}" data-admin-write>RESET</button>
                 </div>
             `;
             wrap.appendChild(row);
@@ -5393,6 +5404,7 @@ async function loadAdminMachines() {
             }
         }));
         updateAdminStats();
+        window.CabinetAdminVNext?.applyRoleUi?.();
     } catch (e) {
         wrap.innerHTML = `<div class="wallet-history-empty">${escapeHtml(e.message)}</div>`;
     }
@@ -5929,6 +5941,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     document.querySelectorAll('.admin-tab-btn').forEach(btn => {
         btn.addEventListener('click', () => {
             const targetTab = btn.dataset.tab;
+            if (window.CabinetAdminVNext && !window.CabinetAdminVNext.isTabAllowed(targetTab)) return;
             document.querySelectorAll('.admin-tab-btn').forEach(b => b.classList.remove('is-active'));
             document.querySelectorAll('.admin-tab-pane').forEach(p => {
                 p.classList.remove('is-active');
@@ -5948,6 +5961,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                         if (targetTab === 'agents') loadAdminAgents();
                         if (targetTab === 'machines') loadAdminMachines();
                         if (targetTab === 'audit') loadAdminAuditLog();
+                        if (targetTab === 'rounds') window.CabinetAdminVNext?.loadAdminRounds?.();
+                        if (targetTab === 'agent-tools') window.CabinetAdminVNext?.loadAdminAgentRegistry?.();
         });
     });
 

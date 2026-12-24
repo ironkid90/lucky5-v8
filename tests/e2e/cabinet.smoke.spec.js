@@ -2354,6 +2354,180 @@ test.describe('Milestone 2 card graphics, caching and deal performance', () => {
     });
 });
 
+test.describe('Milestone 6 admin, role separation, round inspector, QA actions and agent tools', () => {
+    test.skip(process.env.LUCKY5_BROWSER_FIXTURE !== '1', 'Requires the isolated Milestone 6 admin browser fixture');
+    test.use({ baseURL: 'http://127.0.0.1:5085' });
+
+    test('supports admin overview, recorded-fact replay, confirmed QA actions, redacted audit export, auditor read-only enforcement, and agent registry controls', async ({ browser }) => {
+        test.setTimeout(150000);
+        const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+        await context.route(/fonts\.google|fonts\.gstatic/i, route => route.abort());
+        const page = await context.newPage();
+        const errors = [];
+        page.on('pageerror', error => errors.push(error.message));
+        let auditorContext;
+
+        try {
+            const fx = cabinetFixture(page, 1, 10000);
+            await fx.signIn('admin', 'admin123');
+            await fx.openMachine(1);
+            await fx.fundMachine(1, 10000);
+            await page.locator('#btn-bet').click();
+            await expect(page.locator('#btn-deal')).toBeEnabled({ timeout: 15000 });
+            await page.locator('#btn-deal').click();
+            await expect(page.locator('#btn-deal')).toBeEnabled({ timeout: 15000 });
+            await page.locator('#btn-deal').click();
+            await expect.poll(async () => page.evaluate(() => {
+                const bet = document.getElementById('btn-bet');
+                const take = document.getElementById('btn-take-score');
+                return Boolean((bet && !bet.disabled) || (take && !take.disabled));
+            }), { timeout: 20000 }).toBe(true);
+            if (await page.locator('#btn-take-score').isEnabled()) {
+                const takeDone = fx.commandResponse('take_score');
+                await page.locator('#btn-take-score').click();
+                await takeDone;
+            }
+            await expect(page.locator('#btn-bet')).toBeEnabled({ timeout: 15000 });
+
+            const roundId = await page.evaluate(async () => {
+                const rows = await apiCall('GET', '/api/Admin/rounds?machineId=1&take=5');
+                return rows[0]?.roundId || null;
+            });
+            expect(roundId).toMatch(/^[0-9a-f-]{36}$/i);
+
+            await page.evaluate(() => showAdmin());
+            await expect(page.locator('#admin-screen.active')).toBeVisible({ timeout: 15000 });
+            await expect(page.locator('#admin-role-banner')).toContainText('ADMIN — ADMIN FULL CONTROL');
+
+            // Machine overview: configuration version, connections, liabilities, deployed SHA
+            await page.locator('.admin-tab-btn[data-tab="machines"]').click();
+            await expect(page.locator('#admin-machine-overview-list')).toContainText('#1 HAMRA 2.5K');
+            await expect(page.locator('#admin-machine-overview-list')).toContainText('CONFIG');
+            await expect(page.locator('#admin-machine-overview-list')).toContainText('DEPLOYED');
+            await expect(page.locator('#admin-machine-overview-list')).toContainText('PENDING LIABILITIES');
+
+            // Round inspector + recorded-fact replay
+            await page.locator('.admin-tab-btn[data-tab="rounds"]').click();
+            await expect(page.locator('#admin-rounds-list')).toContainText(roundId.replace(/-/g, '').slice(0, 10).toUpperCase());
+            await page.locator('#admin-round-id').fill(roundId);
+            await page.locator('#admin-round-inspect-btn').click();
+            await expect(page.locator('#admin-round-detail')).toBeVisible({ timeout: 15000 });
+            await expect(page.locator('#admin-round-detail')).toContainText('COMMAND SEQUENCE');
+            await expect(page.locator('#admin-round-detail')).toContainText('TAKE HALF');
+            await expect(page.locator('#admin-round-detail')).toContainText('TOTAL DEBITS');
+            await expect(page.locator('#admin-round-detail')).toContainText('RETRIES');
+            await expect(page.locator('#admin-round-detail')).toContainText('RECONNECTS');
+            await page.locator('#admin-round-replay-btn').click();
+            await expect(page.locator('#admin-round-replay-result')).toContainText(/REPLAY MATCH/i, { timeout: 15000 });
+            await expect(page.locator('#admin-round-replay-result')).toContainText(/no new random draw|recorded/i);
+
+            // QA actions require confirmation + reason, mutate simulated credits, and redact secrets in audit export
+            const testerUserId = await page.evaluate(async () => {
+                const users = await apiCall('GET', '/api/Admin/users');
+                return users.find(user => user.username === 'tester')?.userId || null;
+            });
+            expect(testerUserId).toMatch(/^[0-9a-f-]{36}$/i);
+            const unconfirmedDenied = await page.evaluate(async () => {
+                try {
+                    await apiCall('POST', '/api/Admin/qa/actions', { action: 'cabinet_disable', machineId: 2, reason: 'missing confirmation', confirmed: false });
+                    return false;
+                } catch { return true; }
+            });
+            expect(unconfirmedDenied).toBe(true);
+            const qa = await page.evaluate(async ({ targetUserId }) => apiCall('POST', '/api/Admin/qa/actions', {
+                action: 'simulated_credit_seed',
+                machineId: 1,
+                targetUserId,
+                amount: 5000,
+                reason: 'E2E token=supersecret123 C:\\Users\\secretuser\\file',
+                confirmed: true
+            }), { targetUserId: testerUserId });
+            expect(qa.outcome).toBe('succeeded');
+            expect(Number(qa.walletBalance)).toBeGreaterThan(0);
+
+            const auditExport = await page.evaluate(async () => {
+                const res = await fetch('/api/Admin/audit/export/redacted', {
+                    headers: { Authorization: 'Bearer ' + sessionStorage.getItem('lucky5_token') }
+                });
+                return { status: res.status, text: await res.text() };
+            });
+            expect(auditExport.status).toBe(200);
+            expect(auditExport.text).toContain('simulated_credit_seed');
+            expect(auditExport.text).not.toContain('supersecret123');
+            expect(auditExport.text).not.toContain('secretuser');
+
+            // Agent registry: registration, duplicate-work detection, secret redaction, ownership enforcement, pause control, audit trail
+            await page.evaluate(async () => {
+                await apiCall('POST', '/api/Admin/agent-tools/registry/register', {
+                    agentId: 'e2e-builder-a', name: 'E2E Builder A', owner: 'owner-e2e', capabilities: ['build', 'test'],
+                    branch: 'e2e-branch-a', commitSha: 'd0f6604', taskId: 'e2e-task-a', taskTitle: 'E2E task A',
+                    evidencePath: 'C:\\Users\\alice\\evidence.json', blockerState: 'token=supersecret123', leaseSeconds: 300
+                });
+                await apiCall('POST', '/api/Admin/agent-tools/registry/register', {
+                    agentId: 'e2e-reviewer-b', name: 'E2E Reviewer B', owner: 'owner-e2e', capabilities: ['review'],
+                    branch: 'e2e-branch-b', commitSha: 'd0f6604', taskId: 'e2e-task-b', taskTitle: 'E2E task B', leaseSeconds: 300
+                });
+            });
+            await page.locator('.admin-tab-btn[data-tab="agent-tools"]').click();
+            await expect(page.locator('#admin-agent-tools-list')).toContainText('E2E Builder A');
+            await expect(page.locator('#admin-agent-tools-list')).toContainText('DUPLICATE WORK');
+            await expect(page.locator('#admin-agent-tools-list')).not.toContainText('supersecret123');
+            await expect(page.locator('#admin-agent-tools-list')).not.toContainText('alice');
+            await expect(page.locator('#admin-agent-tools-audit')).toContainText('REGISTER');
+
+            const duplicateBranchDenied = await page.evaluate(async () => {
+                try {
+                    await apiCall('POST', '/api/Admin/agent-tools/registry/register', {
+                        agentId: 'e2e-duplicate', name: 'Dup', owner: 'other-owner', capabilities: ['x'],
+                        branch: 'e2e-branch-a', commitSha: 'd0f6604', taskId: 'e2e-task-c', taskTitle: 'Duplicate branch'
+                    });
+                    return false;
+                } catch { return true; }
+            });
+            expect(duplicateBranchDenied).toBe(true);
+
+            await page.locator('[data-agent-control="pause"][data-agent-id="e2e-builder-a"]').click();
+            await expect(page.locator('#admin-modal-inputs input')).toBeFocused();
+            await page.locator('#admin-modal-inputs input').fill('E2E pause check');
+            await page.locator('#admin-modal-btn-confirm').click();
+            await expect(page.locator('#admin-agent-tools-list')).toContainText('PAUSED', { timeout: 15000 });
+            await expect(page.locator('#admin-agent-tools-audit')).toContainText('PAUSE');
+
+            // Assign auditor role and verify read-only admin console + server enforcement
+            await page.evaluate(async id => apiCall('POST', `/api/Admin/users/${id}/role`, { role: 'Auditor' }), testerUserId);
+            auditorContext = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+            await auditorContext.route(/fonts\.google|fonts\.gstatic/i, route => route.abort());
+            const auditorPage = await auditorContext.newPage();
+            auditorPage.on('pageerror', error => errors.push(error.message));
+            const auditorFx = cabinetFixture(auditorPage, 1);
+            await auditorFx.signIn();
+            await auditorPage.locator('#nav-admin').click();
+            await expect(auditorPage.locator('#admin-screen.active')).toBeVisible({ timeout: 15000 });
+            await expect(auditorPage.locator('#admin-role-banner')).toContainText('AUDITOR — READ-ONLY');
+            await expect(auditorPage.locator('#admin-create-user-btn')).toBeHidden();
+            await expect(auditorPage.locator('#qa-temp-reset-btn')).toBeHidden();
+            await auditorPage.locator('.admin-tab-btn[data-tab="audit"]').click();
+            await expect(auditorPage.locator('#admin-audit-export-redacted-btn')).toBeVisible();
+            const auditorWriteDenied = await auditorPage.evaluate(async () => {
+                try {
+                    await apiCall('POST', '/api/Admin/qa/actions', { action: 'cabinet_disable', machineId: 2, reason: 'auditor must be denied', confirmed: true });
+                    return false;
+                } catch { return true; }
+            });
+            expect(auditorWriteDenied).toBe(true);
+            const auditorReadOk = await auditorPage.evaluate(async () => {
+                const rows = await apiCall('GET', '/api/Admin/machines/overview');
+                return Array.isArray(rows) && rows.length > 0;
+            });
+            expect(auditorReadOk).toBe(true);
+            expect(errors).toEqual([]);
+        } finally {
+            await auditorContext?.close();
+            await context.close();
+        }
+    });
+});
+
 test.describe('Milestone 3 auto-hold, BET and DEAL reliability', () => {
     test.skip(process.env.LUCKY5_BROWSER_FIXTURE !== '1', 'Requires the isolated Milestone 3 advice fixture');
     test.use({ baseURL: 'http://127.0.0.1:5083' });
@@ -2533,10 +2707,12 @@ test.describe('Milestone 5 UI, accessibility and visual polish', () => {
             await expect(page.locator('#hud-identity')).not.toContainText('RND —');
             await expect(page.locator('.cab-hold[data-index="0"]')).toHaveAttribute('aria-label', 'Hold slot 1');
             await assertHudDoesNotOverlapMeters();
+            await expect(page.locator('.cab-hold[data-index="1"]')).toBeEnabled({ timeout: 15000 });
 
             const holdDone = fx.commandResponse('hold');
             await page.keyboard.press('1');
             await holdDone;
+            await expect(page.locator('#btn-deal')).toBeEnabled({ timeout: 15000 });
 
             const drawDone = fx.commandResponse('draw');
             await page.keyboard.press('d');
