@@ -229,10 +229,15 @@ window.CabinetShell = (function () {
 
         const setOpen = function (isOpen) {
             const nextOpen = Boolean(isOpen);
+            if (typeof window.setMenuPanelOpen === 'function') {
+                window.setMenuPanelOpen(nextOpen);
+                return;
+            }
             if (nextOpen && !sessionStorage.getItem('lucky5_token')) return;
             panel.classList.toggle('is-open', nextOpen);
             panel.classList.toggle('visible', nextOpen);
             document.body.classList.toggle('menu-open', nextOpen);
+            if (typeof window.syncOverlayInertState === 'function') window.syncOverlayInertState();
         };
 
         const menuBtn = document.getElementById('btn-menu');

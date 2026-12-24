@@ -2466,3 +2466,112 @@ test.describe('Milestone 3 auto-hold, BET and DEAL reliability', () => {
         expect(errors).toEqual([]);
     });
 });
+
+test.describe('Milestone 5 UI, accessibility and visual polish', () => {
+    test.skip(process.env.LUCKY5_BROWSER_FIXTURE !== '1', 'Requires the isolated Milestone 5 a11y browser fixture');
+    test.use({ baseURL: 'http://127.0.0.1:5084' });
+
+    test('supports keyboard-only play, explicit HUD states, Escape focus-safe menu/activity drawer, high contrast, reduced motion, and narrow 360px mobile viewport', async ({ browser }) => {
+        test.setTimeout(90000);
+        const context = await browser.newContext({ viewport: { width: 360, height: 740 }, reducedMotion: 'reduce' });
+        await context.route(/fonts\.google|fonts\.gstatic/i, route => route.abort());
+        const page = await context.newPage();
+        const errors = [];
+        page.on('pageerror', err => errors.push(err.message));
+
+        try {
+            const fx = cabinetFixture(page, 1, 10000);
+            await fx.signIn();
+            await fx.openMachine(1);
+            await fx.fundMachine(1, 10000);
+
+            // Verify explicit HUD state, machine identity, confirmed badge, and screen-reader labels
+            const hud = page.locator('#cabinet-status-hud');
+            await expect(hud).toBeVisible();
+            await expect(page.locator('#hud-state-badge')).toHaveText('READY');
+            await expect(page.locator('#hud-identity')).toContainText('CAB #1');
+            await expect(page.locator('#hud-confirm-badge')).toContainText('CONFIRMED');
+            await expect(page.locator('#hud-ledger-summary')).toBeVisible();
+            await expect(page.locator('#hud-ledger-summary')).toContainText(/BAL /);
+            await expect(page.locator('#game-message')).toHaveAttribute('aria-live', 'polite');
+            await expect(page.locator('.cab-hold[data-index="0"]')).toHaveAttribute('aria-label', /Hold slot 1/i);
+
+            const assertHudDoesNotOverlapMeters = async () => {
+                const boxes = await page.evaluate(() => {
+                    const rect = selector => {
+                        const el = document.querySelector(selector);
+                        if (!el) return null;
+                        const r = el.getBoundingClientRect();
+                        return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+                    };
+                    return {
+                        hud: rect('#cabinet-status-hud'),
+                        credits: rect('#credit-stake-bar'),
+                        paytable: rect('#paytable'),
+                        holdRow: rect('#hold-row')
+                    };
+                });
+                const overlaps = (a, b) => Boolean(a && b && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top);
+                expect(boxes.hud).not.toBeNull();
+                expect(overlaps(boxes.hud, boxes.credits)).toBe(false);
+                expect(overlaps(boxes.hud, boxes.paytable)).toBe(false);
+                expect(overlaps(boxes.hud, boxes.holdRow)).toBe(false);
+            };
+            await assertHudDoesNotOverlapMeters();
+
+            // Keyboard-only play: B (BET) -> D (DEAL) -> 1 (HOLD toggle) -> D (DRAW)
+            const betDone = fx.commandResponse('reserve_stake');
+            await page.keyboard.press('b');
+            await betDone;
+            // Full House jackpot-rank mode updates accessible label away from "Hold card 1"
+            await expect(page.locator('.cab-hold[data-index="0"]')).toHaveAttribute('aria-label', 'Select Full House jackpot rank');
+            const dealDone = fx.commandResponse('deal');
+            await expect(page.locator('#btn-deal')).toBeEnabled();
+            await page.keyboard.press('d');
+            await dealDone;
+            await expect(page.locator('#hud-state-badge')).toHaveText('CHOOSE HOLDS', { timeout: 15000 });
+            await expect(page.locator('#hud-identity')).not.toContainText('RND —');
+            await expect(page.locator('.cab-hold[data-index="0"]')).toHaveAttribute('aria-label', 'Hold slot 1');
+            await assertHudDoesNotOverlapMeters();
+
+            const holdDone = fx.commandResponse('hold');
+            await page.keyboard.press('1');
+            await holdDone;
+
+            const drawDone = fx.commandResponse('draw');
+            await page.keyboard.press('d');
+            await drawDone;
+            await expect(page.locator('#btn-bet')).toBeEnabled({ timeout: 15000 });
+            await expect(page.locator('#hud-state-badge')).toHaveText('READY');
+            const settledSnap = await fx.readSnapshot(1);
+            const settledBalance = Number(settledSnap.credits.machine_credits);
+            await expect(page.locator('#cabinet-activity-list .activity-item.is-confirmed').first()).toContainText(`BAL ${settledBalance.toLocaleString('en-US')}`);
+
+            // Open menu via keyboard 'm', verify touch target >= 44px on narrow 360px mobile, toggle high contrast, open activity drawer, Escape closes cleanly with focus restored
+            await page.keyboard.press('m');
+            await expect(page.locator('#menu-panel.is-open')).toBeVisible();
+            const hcHeight = await page.locator('#btn-high-contrast').evaluate(el => Math.round(el.getBoundingClientRect().height));
+            expect(hcHeight).toBeGreaterThanOrEqual(44);
+            await page.locator('#btn-high-contrast').click();
+            expect(await page.evaluate(() => document.body.classList.contains('high-contrast'))).toBe(true);
+            await page.locator('#btn-activity-log').click();
+            await expect(page.locator('#cabinet-activity-drawer.is-open')).toBeVisible();
+            await expect(page.locator('#cabinet-activity-list .activity-item.is-confirmed').first()).toBeVisible();
+            await page.keyboard.press('Escape');
+            await expect(page.locator('#cabinet-activity-drawer')).toBeHidden();
+            // Confirm no focus trap / background inert stuck after drawer close
+            expect(await page.evaluate(() => Boolean(document.getElementById('game-container')?.inert))).toBe(false);
+            await expect(page.locator('#btn-menu')).toBeFocused();
+            // Menu -> Escape closes menu and returns focus to menu button with no stuck inert
+            await page.keyboard.press('m');
+            await expect(page.locator('#menu-panel.is-open')).toBeVisible();
+            await page.keyboard.press('Escape');
+            await expect(page.locator('#menu-panel')).not.toHaveClass(/is-open/);
+            await expect(page.locator('#btn-menu')).toBeFocused();
+            expect(await page.evaluate(() => Boolean(document.getElementById('game-container')?.inert))).toBe(false);
+            expect(errors).toEqual([]);
+        } finally {
+            await context.close();
+        }
+    });
+});

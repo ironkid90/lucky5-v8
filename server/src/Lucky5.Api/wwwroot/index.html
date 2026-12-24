@@ -319,6 +319,12 @@
         </div>
 
         <div id="game-screen" data-zone="game-screen">
+            <div id="cabinet-status-hud" class="cabinet-status-hud" role="region" aria-label="Cabinet status and round identity" data-cabinet-state="ready" data-confirmed="1">
+                <span id="hud-state-badge" class="hud-state-badge" data-tone="ready">READY</span>
+                <span id="hud-identity" class="hud-identity">NO CABINET • RND —</span>
+                <span id="hud-confirm-badge" class="hud-confirm-badge">CONFIRMED v0</span>
+                <span id="hud-ledger-summary" class="hud-ledger-summary" aria-live="polite">BET 0 • BAL 0 • READY</span>
+            </div>
             <div id="paytable" data-zone="paytable">
                 <div class="pay-row rf jackpot-major" data-hand="RoyalFlush">
                     <span class="hand-name">ROYAL FLUSH</span>
@@ -427,7 +433,7 @@
             </div>
 
             <div id="info-bar" data-zone="info-bar">
-                <div id="game-message">INSERT COIN</div>
+                <div id="game-message" role="status" aria-live="polite" aria-atomic="true">INSERT COIN</div>
             </div>
 
             <div id="bonus-bar">
@@ -438,14 +444,14 @@
 
             <!-- Control deck (board background) -->
             <div id="controls" data-zone="controls">
-                <div id="hold-row" data-zone="hold-row" class="hold-row">
-                    <button class="cab-btn cab-hold" data-index="0" type="button">
+                <div id="hold-row" data-zone="hold-row" class="hold-row" role="group" aria-label="Card hold controls">
+                    <button class="cab-btn cab-hold" data-index="0" type="button" aria-label="Hold slot 1">
                         <span class="cab-key-label"><span class="hold-label">HOLD</span><span class="fh-label">FH</span></span>
                     </button>
-                    <button class="cab-btn cab-hold" data-index="1" type="button"><span class="cab-key-label">HOLD</span></button>
-                    <button class="cab-btn cab-hold" data-index="2" type="button"><span class="cab-key-label">HOLD</span></button>
-                    <button class="cab-btn cab-hold" data-index="3" type="button"><span class="cab-key-label">HOLD</span></button>
-                    <button class="cab-btn cab-hold" data-index="4" type="button"><span class="cab-key-label">HOLD</span></button>
+                    <button class="cab-btn cab-hold" data-index="1" type="button" aria-label="Hold slot 2"><span class="cab-key-label">HOLD</span></button>
+                    <button class="cab-btn cab-hold" data-index="2" type="button" aria-label="Hold slot 3"><span class="cab-key-label">HOLD</span></button>
+                    <button class="cab-btn cab-hold" data-index="3" type="button" aria-label="Hold slot 4"><span class="cab-key-label">HOLD</span></button>
+                    <button class="cab-btn cab-hold" data-index="4" type="button" aria-label="Hold slot 5"><span class="cab-key-label">HOLD</span></button>
                 </div>
                 <div id="action-row" data-zone="action-row" class="action-row">
                     <button id="btn-big" class="cab-btn cab-big" type="button"><span class="cab-key-label">BIG</span></button>
@@ -466,14 +472,28 @@
         </div>
     </div>
 
-    <div id="menu-panel" class="menu-panel">
+    <div id="menu-panel" class="menu-panel" role="dialog" aria-modal="true" aria-label="Cabinet menu">
         <div class="menu-panel-title">MENU</div>
         <button id="btn-cash-in" class="menu-panel-btn menu-panel-btn-cashin">CASH IN</button>
         <button id="btn-cash-out" class="menu-panel-btn menu-panel-btn-cashout">CASH OUT</button>
+        <button id="btn-activity-log" class="menu-panel-btn">ACTIVITY HISTORY</button>
+        <button id="btn-high-contrast" class="menu-panel-btn" aria-pressed="false">HIGH CONTRAST: OFF</button>
         <button id="game-back-lobby" class="menu-panel-btn menu-panel-btn-lobby">BACK TO LOBBY</button>
         <button id="btn-reset-machine" class="menu-panel-btn menu-panel-btn-reset">RESET MACHINE</button>
         <button id="btn-logout-menu" class="menu-panel-btn menu-panel-btn-logout">LOGOUT</button>
         <button id="btn-close-menu" class="menu-panel-close">CLOSE</button>
+    </div>
+
+    <div id="cabinet-activity-drawer" class="cabinet-activity-drawer" role="dialog" aria-modal="true" aria-labelledby="activity-drawer-title" hidden>
+        <div class="activity-drawer-box">
+            <div class="activity-drawer-header">
+                <span id="activity-drawer-title">RECENT ACTIVITY</span>
+                <button type="button" id="btn-close-activity" class="activity-drawer-close" aria-label="Close activity history">CLOSE</button>
+            </div>
+            <ul id="cabinet-activity-list" class="activity-drawer-list" aria-live="polite">
+                <li class="activity-empty">NO ACTIVITY YET</li>
+            </ul>
+        </div>
     </div>
 
     <!-- Retro Cabinet-Themed Dialog Modal (Root level for proper z-index overlay) -->
@@ -510,7 +530,8 @@
     <script src="/js/cabinet-sync-state.js?v=1"></script>
     <script src="/js/cabinet-command-state.js?v=1"></script>
     <script src="/js/cabinet-feel-vnext.js?v=1"></script>
-    <script src="/js/game.js?v=63"></script>
+    <script src="/js/cabinet-a11y-hud.js?v=1"></script>
+    <script src="/js/game.js?v=64"></script>
     <script src="/js/cabinet-stage-vnext.js?v=21"></script>
     <script src="/js/cabinet-pace-vnext.js?v=4"></script>
     <script src="/js/cabinet-firebase.js?v=1"></script>
