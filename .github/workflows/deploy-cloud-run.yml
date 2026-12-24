@@ -77,11 +77,17 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       runtime: ${{ steps.scope.outputs.runtime }}
+      tested_sha: ${{ steps.tested_sha.outputs.sha }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
+
+      - name: Record exact tested SHA
+        id: tested_sha
+        shell: bash
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Identify runtime changes in this push
         id: scope
@@ -126,7 +132,7 @@ jobs:
     name: Deploy to Cloud Run
     needs: test
     # Keep push and pull-request validation; release only after an explicit dispatch.
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && needs.test.outputs.tested_sha == github.sha
     runs-on: ubuntu-latest
     permissions:
       contents: 'read'
@@ -221,7 +227,7 @@ jobs:
             --config cloudbuild.yaml \
             --project "${{ secrets.GCP_PROJECT_ID }}" \
             --service-account="projects/${{ secrets.GCP_PROJECT_ID }}/serviceAccounts/${PROJECT_NUMBER}-compute@developer.gserviceaccount.com" \
-            --substitutions "_IMAGE=${{ steps.tag.outputs.image }},_IMAGE_LATEST=${{ steps.tag.outputs.image_latest }}" \
+            --substitutions "_IMAGE=${{ steps.tag.outputs.image }},_IMAGE_LATEST=${{ steps.tag.outputs.image_latest }},_SHA=${{ github.sha }}" \
             .
 
       - name: Tag image as :latest
@@ -271,15 +277,30 @@ jobs:
 
           # Wait briefly for the new revision to finish starting up.
           for i in $(seq 1 12); do
-            if curl -fsS "$URL/health/live" >/dev/null 2>&1; then
-              echo "Health check passed on attempt $i"
+            if live=$(curl -fsS "$URL/health/live") \
+              && ready=$(curl -fsS "$URL/health/ready") \
+              && version=$(curl -fsS "$URL/health/version") \
+              && printf '%s\n' "$version" | python3 -c 'import json,sys; expected="${{ github.sha }}"; actual=json.load(sys.stdin).get("commit_sha"); assert actual == expected, f"deployed SHA {actual!r} != {expected!r}"' ; then
+              printf '%s\n' "$live" > "$RUNNER_TEMP/health-live.txt"
+              printf '%s\n' "$ready" > "$RUNNER_TEMP/health-ready.txt"
+              printf '%s\n' "$version" > "$RUNNER_TEMP/health-version.json"
+              echo "Health checks passed on attempt $i"
               exit 0
             fi
             echo "Waiting for revision to come up (attempt $i)..."
             sleep 5
           done
-          echo "::warning::Health check did not pass within 60s; service may still be starting. Inspect logs with: gcloud run services logs read ${{ secrets.GCP_SERVICE_NAME }} --project ${{ secrets.GCP_PROJECT_ID }} --region ${{ secrets.GCP_REGION }}"
-          exit 0
+          echo "Health checks did not pass within 60s. The deployment is not a release gate pass."
+          exit 1
+
+      - name: Upload deployment health evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cloud-run-health-${{ github.sha }}
+          path: ${{ runner.temp }}/health-*
+          if-no-files-found: warn
+          retention-days: 30
 
       - name: Summary
         if: always()

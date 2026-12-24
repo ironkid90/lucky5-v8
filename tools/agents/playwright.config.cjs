@@ -35,11 +35,13 @@ const launchOptions = !bundledChromiumExists && systemChromePath
     : undefined;
 
 const prebuiltFixtureDll = resolve(__dirname, '../../server/tests/Lucky5.BrowserFixture/bin/Debug/net10.0/Lucky5.BrowserFixture.dll');
+const fixtureHostScript = resolve(__dirname, 'playwright-fixture-host.mjs');
+const nodeCmd = quoteExecutable(process.execPath);
 
 function browserFixture(port) {
     const cmd = existsSync(prebuiltFixtureDll)
-        ? `${dotnetCmd} "${prebuiltFixtureDll}" server/src/Lucky5.Api ${port}`
-        : `${dotnetCmd} run --project server/tests/Lucky5.BrowserFixture -- server/src/Lucky5.Api ${port}`;
+        ? `${nodeCmd} "${fixtureHostScript}" ${dotnetCmd} "${prebuiltFixtureDll}" server/src/Lucky5.Api ${port}`
+        : `${nodeCmd} "${fixtureHostScript}" ${dotnetCmd} run --project server/tests/Lucky5.BrowserFixture -- server/src/Lucky5.Api ${port}`;
     return {
         command: cmd,
         cwd: resolve(__dirname, '../..'),
@@ -68,6 +70,7 @@ module.exports = defineConfig({
         baseURL: url,
         trace: 'retain-on-failure',
         screenshot: 'only-on-failure',
+        video: 'retain-on-failure',
         ...(launchOptions ? { launchOptions } : {})
     }
 });

@@ -22,6 +22,8 @@ steps:
       - cloudbuild
       - -f
       - server/src/Lucky5.Api/Dockerfile
+      - --build-arg
+      - LUCKY5_GIT_SHA=${_SHA}
       - -t
       - ${_IMAGE}
       - .
@@ -38,6 +40,7 @@ images:
 substitutions:
   _IMAGE: europe-west1-docker.pkg.dev/PROJECT_ID/cloud-run-source-deploy/lucky5-v8:latest
   _IMAGE_LATEST: europe-west1-docker.pkg.dev/PROJECT_ID/cloud-run-source-deploy/lucky5-v8:latest
+  _SHA: unknown
 
 options:
   logging: CLOUD_LOGGING_ONLY

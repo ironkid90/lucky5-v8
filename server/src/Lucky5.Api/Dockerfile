@@ -1,5 +1,6 @@
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
+ARG LUCKY5_GIT_SHA=unknown
 
 COPY server/Lucky5.sln server/Lucky5.sln
 COPY server/src/Lucky5.Api/Lucky5.Api.csproj server/src/Lucky5.Api/
@@ -17,6 +18,8 @@ WORKDIR /app
 COPY --from=build /app/publish .
 
 ENV ASPNETCORE_URLS=http://+:8080
+ARG LUCKY5_GIT_SHA=unknown
+ENV LUCKY5_GIT_SHA=$LUCKY5_GIT_SHA
 EXPOSE 8080
 
 ENTRYPOINT ["dotnet", "Lucky5.Api.dll"]

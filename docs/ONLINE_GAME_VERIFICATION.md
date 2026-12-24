@@ -14,6 +14,29 @@ python tools/agents/test_deploy_scope.py
 dotnet publish server/src/Lucky5.Api -c Release
 ```
 
+### Exact-SHA release gate
+
+Hosted Actions jobs are diagnostic only when their log endpoint returns
+`BlobNotFound`. The release gate runs on the writable PC/IBM self-hosted runner
+(labels `self-hosted`, `Windows`, `X64`, `pc-ibm`) and uploads its evidence even
+when a check fails. Register that runner before dispatching
+`.github/workflows/release-gate.yml`.
+
+The workflow installs Chromium and ffmpeg after `npm ci` so retained failure
+videos work on a fresh runner.
+
+```powershell
+$sha = (git rev-parse origin/main)
+node tools/agents/evidence.mjs --mode release --expected-sha $sha --out "artifacts/evidence/$sha"
+```
+
+The resulting `evidence.json` records the exact SHA, clean-tree result, tool
+versions, every command and exit code, Node and .NET test counts, Playwright
+media inventories, Docker status, local health responses, and optional deployed
+health responses. A deployment probe must return successful `/health/live`,
+`/health/ready`, and JSON `/health/version` whose `commit_sha` exactly equals
+the tested SHA. The gate fails on a mismatch or a missing endpoint.
+
 The browser fixture starts the real ASP.NET host on loopback with temporary in-memory accounts and fixed test entropy. It covers 2,650 → 2,500 reserved → 150 charged on DRAW, 650 → 650 reserved → zero charged on DRAW, and a winning hand through the automatic double-up board. The winning test starts at 10,100, doubles the award to 101,000 and collects it after intentionally losing the first response. It verifies that the retry uses the same command ID and the cabinet receives only one payout. It preserves 10,100 on the idle meter, then reserves the 10,000 minimum on the next BET. The test also waits for the reel to stop on the BIG or SMALL input before the API reveals the challenger. Browser failure traces and screenshots are written to the ignored `artifacts/playwright` directory.
 
 The next 10,000 hand exercises a protected 5♠ through SWITCH. The browser checks the red label below the paytable, waits for the flash to finish, reloads the seat, then collects and verifies the label clears. It presses DEAL again without BET and drops the first repeat acknowledgment after commit. The retry returns the original round and the balance falls by exactly 10,000. The server regressions cover a repeat above the minimum, an unaffordable repeat and reservation priority. The desktop and Pixel 7 runs check the bundled font and meter colors. [Cabinet visual milestone](CABINET_VISUAL_FIDELITY.md)

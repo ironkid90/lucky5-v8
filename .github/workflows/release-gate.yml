@@ -1,0 +1,79 @@
+name: Release gate (writable PC/IBM runner)
+
+# Hosted Actions is useful for diagnostics, but it is not the release gate for
+# this repository. A self-hosted PC/IBM runner keeps the checkout writable and
+# preserves the evidence bundle when hosted log storage returns BlobNotFound.
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Exact main SHA to test and, if configured, deploy
+        required: true
+        type: string
+      deployed_url:
+        description: Already-deployed URL to probe with all health checks
+        required: true
+        default: https://lucky5-v8-qa.onrender.com
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lucky5-release-gate-${{ inputs.expected_sha }}
+  cancel-in-progress: false
+
+jobs:
+  release-gate:
+    name: Exact SHA release gate
+    # Register the writable workstation with these labels. The custom label
+    # prevents a hosted runner from being selected accidentally.
+    runs-on: [self-hosted, Windows, X64, pc-ibm]
+    timeout-minutes: 90
+    steps:
+      - name: Clean checkout of the requested SHA
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.expected_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up .NET 10 from global.json
+        uses: actions/setup-dotnet@v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Set up Node 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Install Playwright browser and media dependencies
+        shell: pwsh
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install chromium ffmpeg
+
+      - name: Run exact-SHA release gate and write evidence
+        env:
+          LUCKY5_EXPECTED_SHA: ${{ inputs.expected_sha }}
+          LUCKY5_RENDER_QA_URL: ${{ inputs.deployed_url }}
+        shell: pwsh
+        run: |
+          $args = @('--mode', 'release', '--expected-sha', '${{ inputs.expected_sha }}', '--out', 'artifacts/evidence/${{ inputs.expected_sha }}')
+          $args += @('--render-url', '${{ inputs.deployed_url }}', '--require-deployment')
+          node tools/agents/evidence.mjs @args
+
+      - name: Upload release evidence (including failure cases)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lucky5-release-evidence-${{ inputs.expected_sha }}
+          path: |
+            artifacts/evidence/${{ inputs.expected_sha }}/
+            artifacts/playwright/
+            test-results/
+            test-results-screenshots/
+          if-no-files-found: warn
+          retention-days: 30
+

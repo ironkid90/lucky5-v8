@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, statSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -176,6 +177,16 @@ export function parseNodeTestSummary(output) {
     return { total, passed, failed, skipped };
 }
 
+export function parsePlaywrightSummary(output) {
+    const text = String(output || '');
+    const passed = Number(text.match(/(\d+)\s+passed\b/)?.[1] || 0);
+    const failed = Number(text.match(/(\d+)\s+failed\b/)?.[1] || 0);
+    const skipped = Number(text.match(/(\d+)\s+skipped\b/)?.[1] || 0);
+    const flaky = Number(text.match(/(\d+)\s+flaky\b/)?.[1] || 0);
+    const total = passed + failed + skipped + flaky;
+    return { total, passed, failed, skipped, flaky };
+}
+
 export function parseDotnetTestSummary(output) {
     if (typeof output !== 'string' || !output) return null;
     const pattern = /Failed:\s*(\d+),\s*Passed:\s*(\d+),\s*Skipped:\s*(\d+),\s*Total:\s*(\d+)/gi;
@@ -227,7 +238,7 @@ export function runWriteProbe(directory = REPO_ROOT) {
     }
 }
 
-export async function probeRenderQa(baseUrl = DEFAULT_RENDER_URL, timeoutMs = 15000, fetchImpl = fetch) {
+export async function probeRenderQa(baseUrl = DEFAULT_RENDER_URL, timeoutMs = 15000, fetchImpl = fetch, expectedSha = '') {
     const normalized = redactText(String(baseUrl || DEFAULT_RENDER_URL).replace(/\/$/, ''));
     const rawBase = String(baseUrl || DEFAULT_RENDER_URL).replace(/\/$/, '');
     const result = {
@@ -236,7 +247,9 @@ export async function probeRenderQa(baseUrl = DEFAULT_RENDER_URL, timeoutMs = 15
         health_live: { status: null, ok: false, body: '' },
         health_ready: { status: null, ok: false, body: '' },
         version_endpoint: { status: null, ok: false, content_type: '', reason: '', deployed_sha: null, payload: null },
-        deployed_sha: null
+        deployed_sha: null,
+        expected_sha: expectedSha || null,
+        sha_matches_expected: expectedSha ? false : null
     };
 
     const fetchText = async (path) => {
@@ -284,6 +297,7 @@ export async function probeRenderQa(baseUrl = DEFAULT_RENDER_URL, timeoutMs = 15
             if (typeof sha === 'string' && sha.trim()) {
                 result.version_endpoint.deployed_sha = sha.trim();
                 result.deployed_sha = sha.trim();
+                result.sha_matches_expected = expectedSha ? sha.trim() === expectedSha : null;
             }
         } catch (_) {
             result.version_endpoint.ok = false;
@@ -294,6 +308,9 @@ export async function probeRenderQa(baseUrl = DEFAULT_RENDER_URL, timeoutMs = 15
         result.version_endpoint.reason = 'empty_body';
     }
 
+    if (expectedSha && result.version_endpoint.ok && result.deployed_sha === expectedSha) {
+        result.sha_matches_expected = true;
+    }
     return result;
 }
 
@@ -336,6 +353,11 @@ export function parseArgs(argv) {
         skipDotnet: false,
         skipRegression: false,
         skipRender: false,
+        skipPlaywright: false,
+        skipDocker: false,
+        expectedSha: process.env.LUCKY5_EXPECTED_SHA || '',
+        requireClean: true,
+        requireDeployment: false,
         baseRef: 'origin/main',
         renderUrl: process.env.LUCKY5_RENDER_QA_URL || DEFAULT_RENDER_URL,
         browserEvidence: []
@@ -354,17 +376,124 @@ export function parseArgs(argv) {
             case '--out': options.outDir = nextValue(arg, i++); break;
             case '--base-ref': options.baseRef = nextValue(arg, i++); break;
             case '--render-url': options.renderUrl = nextValue(arg, i++); break;
+            case '--expected-sha': options.expectedSha = nextValue(arg, i++); break;
             case '--browser-evidence': options.browserEvidence.push(nextValue(arg, i++)); break;
             case '--skip-npm-ci': options.skipNpmCi = true; break;
             case '--skip-fetch': options.skipFetch = true; break;
             case '--skip-dotnet': options.skipDotnet = true; break;
             case '--skip-regression': options.skipRegression = true; break;
             case '--skip-render': options.skipRender = true; break;
+            case '--skip-playwright': options.skipPlaywright = true; break;
+            case '--skip-docker': options.skipDocker = true; break;
+            case '--allow-dirty': options.requireClean = false; break;
+            case '--require-deployment': options.requireDeployment = true; break;
             default:
                 throw new Error(`Unknown flag: ${arg}`);
         }
     }
     return options;
+}
+
+function sha256File(path) {
+    return createHash('sha256').update(readFileSync(path)).digest('hex');
+}
+
+function collectEvidenceFiles(root) {
+    if (!root || !existsSync(root)) return [];
+    const files = [];
+    const visit = (directory) => {
+        for (const entry of readdirSync(directory, { withFileTypes: true })) {
+            const path = join(directory, entry.name);
+            if (entry.isDirectory()) visit(path);
+            else if (entry.isFile()) {
+                const info = statSync(path);
+                files.push({
+                    path: relative(REPO_ROOT, path).replaceAll('\\', '/'),
+                    bytes: info.size,
+                    sha256: sha256File(path),
+                    media: /\.(png|jpe?g|webp|gif|mp4|webm|zip|json|trace)$/i.test(entry.name)
+                        ? entry.name.split('.').pop().toLowerCase()
+                        : 'other'
+                });
+            }
+        }
+    };
+    visit(root);
+    return files.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+function commandRecord(label, command, ok, stderr = '') {
+    return {
+        label,
+        command,
+        exit_code: ok ? 0 : 1,
+        ok,
+        started_at_utc: new Date().toISOString(),
+        duration_ms: 0,
+        stdout_tail: '',
+        stderr_tail: stderr
+    };
+}
+
+async function waitForHttp(url, timeoutMs = 60000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+        try {
+            const response = await fetch(url, { signal: AbortSignal.timeout(1500) });
+            if (response.ok) return response;
+        } catch (_) { /* the process may still be starting */ }
+        await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    return null;
+}
+
+async function runLocalHealthProbe(dotnet, commitSha, commands) {
+    const port = 5099;
+    const child = spawn(dotnet.binary, ['run', '--no-build', '--no-launch-profile', '--project', 'server/src/Lucky5.Api/Lucky5.Api.csproj'], {
+        cwd: REPO_ROOT,
+        env: { ...process.env, PORT: String(port), LUCKY5_GIT_SHA: commitSha, ASPNETCORE_ENVIRONMENT: 'Development' },
+        stdio: ['ignore', 'pipe', 'pipe']
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (data) => { stdout += data.toString(); });
+    child.stderr.on('data', (data) => { stderr += data.toString(); });
+    try {
+        const responses = {};
+        for (const path of ['/health/live', '/health/ready', '/health/version']) {
+            const response = await waitForHttp(`http://127.0.0.1:${port}${path}`);
+            if (!response) {
+                commands.push(commandRecord(`local_${path.slice(1).replaceAll('/', '_')}`, `GET http://127.0.0.1:${port}${path}`, false, 'endpoint did not become healthy'));
+                return { ok: false, responses };
+            }
+            const body = redactText(await response.text()).slice(0, 2048);
+            responses[path] = { status: response.status, ok: response.ok, body };
+            commands.push(commandRecord(`local_${path.slice(1).replaceAll('/', '_')}`, `GET http://127.0.0.1:${port}${path}`, response.ok, body));
+            if (path === '/health/version') {
+                try {
+                    const parsed = JSON.parse(body);
+                    responses[path].deployed_sha = parsed.commit_sha || null;
+                    responses[path].sha_matches_expected = responses[path].deployed_sha === commitSha;
+                    if (!responses[path].sha_matches_expected) {
+                        commands.push(commandRecord('local_health_sha_match', `health/version commit_sha == ${commitSha}`, false, `received ${responses[path].deployed_sha || 'missing'}`));
+                    }
+                } catch (_) {
+                    responses[path].sha_matches_expected = false;
+                    commands.push(commandRecord('local_health_version_json', 'health/version JSON', false, 'invalid JSON'));
+                }
+            }
+        }
+        return { ok: Object.values(responses).every((value) => value.ok) && responses['/health/version']?.sha_matches_expected === true, responses };
+    } finally {
+        child.kill();
+        await Promise.race([
+            new Promise((resolve) => child.once('exit', resolve)),
+            new Promise((resolve) => setTimeout(resolve, 1000))
+        ]);
+        if (child.exitCode === null) child.kill('SIGKILL');
+        void stdout;
+        void stderr;
+    }
 }
 
 export async function runEvidencePipeline(argv = process.argv.slice(2)) {
@@ -386,7 +515,22 @@ export async function runEvidencePipeline(argv = process.argv.slice(2)) {
     commands.push(branchStep);
     const branch = branchStep.raw_stdout.trim() || 'detached';
 
-    commands.push(runCommand('git_status', 'git', ['status', '--short', '--branch']));
+    const statusStep = runCommand('git_status', 'git', ['status', '--short', '--branch']);
+    commands.push(statusStep);
+    const cleanStep = runCommand('git_clean_tree', 'git', ['status', '--porcelain=v1']);
+    if (cleanStep.raw_stdout.trim()) {
+        cleanStep.ok = false;
+        cleanStep.exit_code = 1;
+        cleanStep.stderr_tail = 'worktree has tracked or untracked changes';
+    }
+    commands.push(cleanStep);
+    const expectedRef = options.expectedSha || options.baseRef;
+    const expectedStep = runCommand('git_expected_sha', 'git', ['rev-parse', expectedRef]);
+    commands.push(expectedStep);
+    const expectedSha = expectedStep.raw_stdout.trim() || options.expectedSha;
+    const shaMatch = Boolean(commitSha && expectedSha && (commitSha === expectedSha || commitSha.startsWith(options.expectedSha)));
+    commands.push(commandRecord('git_exact_sha', `HEAD == ${expectedSha || 'expected SHA'}`, shaMatch,
+        shaMatch ? '' : `HEAD=${commitSha || 'unknown'} expected=${expectedSha || 'unavailable'}`));
     commands.push(runWriteProbe(REPO_ROOT));
     commands.push(runCommand('lucky5_doctor', process.execPath, ['tools/agents/lucky5.mjs', 'doctor'], {
         displayCommand: 'node tools/agents/lucky5.mjs doctor'
@@ -399,7 +543,7 @@ export async function runEvidencePipeline(argv = process.argv.slice(2)) {
         }));
     }
 
-    const npmTestStep = runNpm('npm_test', ['test'], { timeoutMs: 120000 });
+    const npmTestStep = runNpm('npm_test', ['test'], { timeoutMs: 300000 });
     commands.push(npmTestStep);
     const frontendSummary = parseNodeTestSummary(`${npmTestStep.raw_stdout}\n${npmTestStep.raw_stderr}`);
 
@@ -451,14 +595,50 @@ export async function runEvidencePipeline(argv = process.argv.slice(2)) {
         }
     }
 
+    let playwrightStep = null;
+    if (!options.skipPlaywright) {
+        playwrightStep = runCommand('playwright_fixtures', process.execPath, ['verify-cabinet-e2e.js'], {
+            timeoutMs: 900000,
+            displayCommand: 'LUCKY5_BROWSER_FIXTURE=1 node verify-cabinet-e2e.js',
+            env: { ...process.env, LUCKY5_BROWSER_FIXTURE: '1', LUCKY5_GIT_SHA: commitSha }
+        });
+        commands.push(playwrightStep);
+    }
+    const playwrightSummary = playwrightStep
+        ? parsePlaywrightSummary(`${playwrightStep.raw_stdout}\n${playwrightStep.raw_stderr}`)
+        : null;
+
+    let dockerStep = null;
+    if (!options.skipDocker) {
+        const dockerProbe = spawnSync('docker', ['--version'], { cwd: REPO_ROOT, encoding: 'utf8', stdio: 'pipe', shell: false });
+        if (dockerProbe.status === 0) {
+            dockerStep = runCommand('docker_build', 'docker', [
+                'build', '--pull', '--build-arg', `LUCKY5_GIT_SHA=${commitSha}`,
+                '-t', `lucky5-release:${shortSha}`, '.'
+            ], { timeoutMs: 900000, displayCommand: `docker build --pull --build-arg LUCKY5_GIT_SHA=${commitSha} -t lucky5-release:${shortSha} .` });
+            const apiDockerStep = runCommand('docker_build_api', 'docker', [
+                'build', '--pull', '--build-arg', `LUCKY5_GIT_SHA=${commitSha}`,
+                '-f', 'server/src/Lucky5.Api/Dockerfile', '-t', `lucky5-release-api:${shortSha}`, '.'
+            ], { timeoutMs: 900000, displayCommand: `docker build --pull --build-arg LUCKY5_GIT_SHA=${commitSha} -f server/src/Lucky5.Api/Dockerfile -t lucky5-release-api:${shortSha} .` });
+            commands.push(apiDockerStep);
+        } else {
+            dockerStep = commandRecord('docker_build', 'docker build --pull --build-arg LUCKY5_GIT_SHA=<sha> .', false,
+                'Docker is unavailable on this runner');
+            commands.push(commandRecord('docker_build_api', 'docker build --pull --build-arg LUCKY5_GIT_SHA=<sha> -f server/src/Lucky5.Api/Dockerfile .', false,
+                'Docker is unavailable on this runner'));
+        }
+        commands.push(dockerStep);
+    }
+
+    const localHealth = options.skipDotnet || dotnet.version === 'unavailable'
+        ? { skipped: true, reason: 'dotnet unavailable or skipped' }
+        : await runLocalHealthProbe(dotnet, commitSha, commands);
+
     const diffStep = runCommand('git_changed_files', 'git', ['diff', '--name-only', `${options.baseRef}...HEAD`]);
     const stagedStep = runCommand('git_staged_diff', 'git', ['diff', '--cached', '--name-only']);
     const trackedWorkingStep = runCommand('git_working_diff', 'git', ['diff', '--name-only']);
     const untrackedStep = runCommand('git_untracked', 'git', ['ls-files', '--others', '--exclude-standard']);
-    if (!diffStep.ok) commands.push(diffStep);
-    if (!stagedStep.ok) commands.push(stagedStep);
-    if (!trackedWorkingStep.ok) commands.push(trackedWorkingStep);
-    if (!untrackedStep.ok) commands.push(untrackedStep);
+    commands.push(diffStep, stagedStep, trackedWorkingStep, untrackedStep);
 
     const changedFilesSet = new Set([
         ...diffStep.raw_stdout.split(/\r?\n/),
@@ -470,7 +650,13 @@ export async function runEvidencePipeline(argv = process.argv.slice(2)) {
 
     const renderQa = options.skipRender
         ? { url: redactText(options.renderUrl), skipped: true }
-        : await probeRenderQa(options.renderUrl);
+        : await probeRenderQa(options.renderUrl, 15000, fetch, expectedSha);
+    if (options.requireDeployment && !options.skipRender) {
+        commands.push(commandRecord('deployed_health_gate', `${options.renderUrl}/health/{live,ready,version}`, Boolean(
+            renderQa.health_live?.ok && renderQa.health_ready?.ok && renderQa.version_endpoint?.ok
+            && renderQa.sha_matches_expected === true
+        ), renderQa.sha_matches_expected === false ? `deployed SHA ${renderQa.deployed_sha || 'missing'} does not match ${expectedSha}` : 'health gate failed'));
+    }
 
     const runTimestamp = new Date().toISOString().replace(/[:.]/g, '-');
     const outDir = options.outDir
@@ -478,12 +664,31 @@ export async function runEvidencePipeline(argv = process.argv.slice(2)) {
         : resolve(REPO_ROOT, join('artifacts', 'evidence', `${runTimestamp}-${shortSha}`));
     mkdirSync(outDir, { recursive: true });
 
-    const browserArtifacts = options.browserEvidence
+    const requestedBrowserArtifacts = options.browserEvidence
         .filter(Boolean)
         .map((entry) => {
             const safePath = ensureWithinRepo(entry, '--browser-evidence');
             return { path: relative(REPO_ROOT, safePath).replaceAll('\\', '/'), exists: existsSync(safePath) };
         });
+    const artifactRoots = [resolve(REPO_ROOT, 'artifacts/playwright'), resolve(REPO_ROOT, 'test-results'), resolve(REPO_ROOT, 'test-results-screenshots')];
+    const browserArtifacts = [...requestedBrowserArtifacts, ...artifactRoots.flatMap((root) => collectEvidenceFiles(root))];
+    const commandFailures = commands.filter((step) => !step.ok).map((step) => step.label);
+    const gateChecks = {
+        clean_tree: cleanStep.ok,
+        exact_sha: shaMatch,
+        npm_ci: options.skipNpmCi || commands.find((step) => step.label === 'npm_ci')?.ok === true,
+        frontend_tests: npmTestStep.ok,
+        dotnet_build: options.skipDotnet || dotnetBuildOk === true,
+        dotnet_tests: options.skipDotnet || dotnetTestSummary?.failed === 0,
+        regression: options.skipDotnet || options.skipRegression || dotnetRegressionOk === true,
+        playwright_fixtures: options.skipPlaywright || playwrightStep?.ok === true,
+        docker_build: options.skipDocker || (dockerStep?.ok === true && commands.find((step) => step.label === 'docker_build_api')?.ok === true),
+        local_health: localHealth.skipped || localHealth.ok === true,
+        deployment_health: !options.requireDeployment || options.skipRender || Boolean(
+            renderQa.health_live?.ok && renderQa.health_ready?.ok && renderQa.version_endpoint?.ok
+            && renderQa.sha_matches_expected === true
+        )
+    };
 
     const evidence = {
         schema_version: 'lucky5.evidence.v1',
@@ -491,6 +696,8 @@ export async function runEvidencePipeline(argv = process.argv.slice(2)) {
         mode: options.mode,
         worktree_root: redactText(REPO_ROOT),
         commit_sha: commitSha,
+        expected_sha: expectedSha || null,
+        exact_sha_match: shaMatch,
         short_sha: shortSha,
         branch,
         base_ref: options.baseRef,
@@ -507,11 +714,16 @@ export async function runEvidencePipeline(argv = process.argv.slice(2)) {
             frontend: frontendSummary,
             dotnet_build_ok: dotnetBuildOk,
             dotnet: dotnetTestSummary,
-            dotnet_regression_ok: dotnetRegressionOk
+            dotnet_regression_ok: dotnetRegressionOk,
+            playwright: playwrightSummary
         },
         browser_evidence: browserArtifacts,
+        local_health: localHealth,
         render_qa: renderQa,
-        all_commands_ok: commands.every((step) => step.ok)
+        gate_checks: gateChecks,
+        command_failures: commandFailures,
+        all_commands_ok: commands.every((step) => (!options.requireClean && step.label === 'git_clean_tree') || step.ok)
+            && Object.values(gateChecks).every(Boolean)
     };
 
     const evidencePath = join(outDir, 'evidence.json');
@@ -522,9 +734,13 @@ export async function runEvidencePipeline(argv = process.argv.slice(2)) {
         '',
         `- Branch: \`${branch}\``,
         `- Commit: \`${commitSha}\``,
+        `- Expected SHA: \`${expectedSha || 'not supplied'}\` (exact match=${shaMatch})`,
+        `- Clean tree: ${gateChecks.clean_tree}`,
         `- Node: \`${evidence.tool_versions.node}\` | npm: \`${evidence.tool_versions.npm}\` | .NET: \`${evidence.tool_versions.dotnet}\``,
         `- Changed files: ${changedFiles.length}`,
-        `- Render QA: ${renderQa.url} (live=${renderQa.health_live?.status ?? 'skipped'}, ready=${renderQa.health_ready?.status ?? 'skipped'}, sha=${renderQa.deployed_sha ?? 'unknown'})`,
+        `- Render QA: ${renderQa.url} (live=${renderQa.health_live?.status ?? 'skipped'}, ready=${renderQa.health_ready?.status ?? 'skipped'}, sha=${renderQa.deployed_sha ?? 'unknown'}, match=${renderQa.sha_matches_expected ?? 'skipped'})`,
+        `- Evidence files: ${browserArtifacts.length}`,
+        `- Gate checks: ${Object.entries(gateChecks).map(([key, value]) => `${key}=${value}`).join(', ')}`,
         '',
         '## Commands',
         ...evidence.commands.map((c) => `- \`${c.label}\`: exit=${c.exit_code} (${c.duration_ms}ms) — \`${c.command}\``)

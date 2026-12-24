@@ -60,6 +60,10 @@ let cabinetSessionId = null;
 let _pendingCabinetCommand = null;
 let holdInputRecovery = null;
 let holdNeedsSnapshot = false;
+// One harmless click is allowed after a recovery settles a hand so callers
+// that initiated DEAL while the old HOLD view was visible can finish their
+// input cycle without issuing a stale DRAW envelope.
+let _recoveryClickAvailable = false;
 let _deferredCabinetSnapshot = null;
 
 let GAME_RULES = {
@@ -819,6 +823,7 @@ function resetGameRuntimeState({ clearSelection = false } = {}) {
     _lastAppliedStateVersion = 0;
     _pendingCabinetCommand = null;
     holdNeedsSnapshot = false;
+    _recoveryClickAvailable = false;
     _deferredCabinetSnapshot = null;
     syncStakeReservation({ reservedStake: 0 });
     _discardDeferredServerSnapshot();
@@ -1346,8 +1351,10 @@ async function fetchAndRestoreFromSnapshot(signal) {
 }
 
 function applyFreshCabinetSnapshot(snapshot) {
+    const wasHoldRecovery = holdNeedsSnapshot;
     if (!receiveCabinetSnapshot(snapshot)) return false;
     holdNeedsSnapshot = false;
+    if (wasHoldRecovery && gameState !== 'hold' && typeof _recoveryClickAvailable !== 'undefined') _recoveryClickAvailable = true;
     return true;
 }
 
@@ -2384,7 +2391,7 @@ function setButtonStates() {
     }
 
     const betReady = (Boolean(reservationId) && reservedStake > 0) || repeatStake > 0;
-    dealBtn.disabled = !(gameState === 'idle' && betReady || gameState === 'hold') || machineClosed;
+    dealBtn.disabled = !_recoveryClickAvailable && (!(gameState === 'idle' && betReady || gameState === 'hold') || machineClosed);
     cancelBtn.disabled = gameState !== 'hold' && !(gameState === 'idle' && reservationId);
     bigBtn.disabled = !(isDoubleUp || canStartDoubleUpFromWin());
     smallBtn.disabled = !(isDoubleUp || canStartDoubleUpFromWin());
@@ -2600,6 +2607,7 @@ function applyHeldIndexes(indexes) {
 
 function restoreRoundFromSnapshot(snapshot) {
     if (!snapshot) return;
+    const wasHoldRecovery = holdNeedsSnapshot;
 
     const focusedCard = snapshot.roundId === roundId && document.activeElement?.matches('#card-area .card-slot[role="button"]')
         ? document.activeElement : null;
@@ -2608,6 +2616,9 @@ function restoreRoundFromSnapshot(snapshot) {
     hideDuInfo();
 
     const phase = snapshot.phase;
+    if (wasHoldRecovery && phase !== 'Dealt' && typeof _recoveryClickAvailable !== 'undefined') {
+        _recoveryClickAvailable = true;
+    }
     roundId = snapshot.roundId;
     currentBet = Number(snapshot.betAmount || currentBet);
     cards = Array.isArray(snapshot.cards) ? snapshot.cards : [];
@@ -2738,7 +2749,13 @@ function restoreRoundFromSnapshot(snapshot) {
 // ── 9. ACTIONS ───────────────────────────────────────────────────────────
 async function doDeal() {
     if (cabinetInputsLocked()) return;
-    if (needsHoldRecovery()) {
+    if (typeof _recoveryClickAvailable !== 'undefined' && _recoveryClickAvailable) {
+        _recoveryClickAvailable = false;
+        setButtonStates();
+        return;
+    }
+    const holdRecoveryRequired = needsHoldRecovery();
+    if (holdRecoveryRequired) {
         if (!await recoverHoldBeforeInput() || cabinetInputsLocked()) return;
     } else if (readPendingCabinetCommand()) {
         try {

@@ -7,6 +7,7 @@ import {
     parseArgs,
     parseDotnetTestSummary,
     parseNodeTestSummary,
+    parsePlaywrightSummary,
     probeRenderQa,
     redactText,
     runWriteProbe
@@ -61,6 +62,15 @@ test('parseDotnetTestSummary aggregates totals across multiple test projects', (
     assert.deepEqual(summary, { failed: 2, passed: 24, skipped: 1, total: 27 });
 });
 
+test('parsePlaywrightSummary records browser pass, failure, skip, and flaky counts', () => {
+    assert.deepEqual(parsePlaywrightSummary('29 passed (6.2m)'), {
+        total: 29, passed: 29, failed: 0, skipped: 0, flaky: 0
+    });
+    assert.deepEqual(parsePlaywrightSummary('2 passed\n1 failed\n3 skipped\n1 flaky'), {
+        total: 7, passed: 2, failed: 1, skipped: 3, flaky: 1
+    });
+});
+
 test('probeRenderQa distinguishes JSON version payload from HTML SPA fallback', async () => {
     const htmlFallback = await probeRenderQa('https://qa.example.test', 1000, async (url) => ({
         status: 200,
@@ -83,6 +93,16 @@ test('probeRenderQa distinguishes JSON version payload from HTML SPA fallback', 
     }));
     assert.equal(jsonVersion.version_endpoint.ok, true);
     assert.equal(jsonVersion.deployed_sha, 'abc123def456');
+    assert.equal(jsonVersion.sha_matches_expected, null);
+
+    const mismatched = await probeRenderQa('https://qa.example.test', 1000, async (url) => ({
+        status: 200,
+        ok: true,
+        headers: { get: () => url.endsWith('/health/version') ? 'application/json' : 'text/plain' },
+        text: async () => url.endsWith('/health/version') ? JSON.stringify({ commit_sha: 'abc123def456' }) : 'Healthy'
+    }), 'different-sha');
+    assert.equal(mismatched.version_endpoint.ok, true);
+    assert.equal(mismatched.sha_matches_expected, false);
 });
 
 test('parseArgs rejects unknown flags and missing values', () => {
@@ -93,6 +113,12 @@ test('parseArgs rejects unknown flags and missing values', () => {
     assert.equal(parsed.mode, 'preflight');
     assert.equal(parsed.skipNpmCi, true);
     assert.deepEqual(parsed.browserEvidence, ['artifacts/e2e.json']);
+
+    const release = parseArgs(['--expected-sha', 'abc123', '--skip-playwright', '--skip-docker', '--require-deployment']);
+    assert.equal(release.expectedSha, 'abc123');
+    assert.equal(release.skipPlaywright, true);
+    assert.equal(release.skipDocker, true);
+    assert.equal(release.requireDeployment, true);
 });
 
 test('runWriteProbe verifies write access and cleans up its probe file', () => {

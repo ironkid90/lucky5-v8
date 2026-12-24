@@ -43,6 +43,17 @@ jobs:
             exit 1
           fi
           node tests/e2e/cabinet-startup.mjs
+      - name: Preserve runner diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-toolkit-${{ matrix.os }}-${{ github.sha }}
+          path: |
+            artifacts/
+            test-results/
+            test-results-screenshots/
+          if-no-files-found: warn
+          retention-days: 30
 
   verification:
     name: Lucky5 verification
@@ -107,3 +118,14 @@ jobs:
           export JWT__SIGNING_KEY="$(node -p "require('node:crypto').randomBytes(48).toString('hex')")"
           dotnet publish server/src/Lucky5.Api -c Release -o "$LUCKY5_RELEASE_DIRECTORY"
           node tests/integration/lucky5-cluster.mjs
+      - name: Preserve integration diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: online-integration-${{ github.sha }}
+          path: |
+            artifacts/
+            test-results/
+            test-results-screenshots/
+          if-no-files-found: warn
+          retention-days: 30
