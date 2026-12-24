@@ -58,6 +58,7 @@ public interface IDataStore
 
     Task<List<Machine>> GetMachinesAsync();
     Task<Machine?> GetMachineAsync(int machineId);
+    Task UpdateMachineAsync(Machine machine) => throw new NotSupportedException();
     Task<List<Offer>> GetOffersAsync();
     Task<Offer?> GetOfferAsync(int id);
     Task<Offer> CreateOfferAsync(Offer offer);
@@ -97,6 +98,10 @@ public interface IDataStore
         => Task.FromResult<IReadOnlyList<CabinetEventRecord>>([]);
     Task MarkCabinetEventPublishedAsync(Guid eventId, DateTime publishedUtc) => Task.CompletedTask;
     Task<IReadOnlyList<CabinetEventRecord>> GetCabinetEventRecordsAfterAsync(Guid userId, int machineId, long sequenceNumber, int maxCount);
+    Task<IReadOnlyList<CabinetCommandRecord>> ListCabinetCommandRecordsAsync(int machineId, int take)
+        => Task.FromResult<IReadOnlyList<CabinetCommandRecord>>([]);
+    Task<IReadOnlyList<CabinetEventRecord>> ListCabinetEventRecordsAsync(int machineId, int take)
+        => Task.FromResult<IReadOnlyList<CabinetEventRecord>>([]);
 
     // Token revocation
     Task<TokenRevocationEntry?> GetTokenRevocationAsync(string tokenHash, CancellationToken cancellationToken);

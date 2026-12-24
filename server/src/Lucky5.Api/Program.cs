@@ -279,10 +279,16 @@ app.MapGet("/health/version", (HttpContext context) =>
         ?? Environment.GetEnvironmentVariable("LUCKY5_GIT_SHA")
         ?? Environment.GetEnvironmentVariable("GITHUB_SHA")
         ?? "unknown";
+    var profile = Lucky5.Domain.Game.CleanRoom.MachineProfileRegistry.Active;
     return Results.Ok(new
     {
         commit_sha = commitSha,
-        server_time_utc = DateTime.UtcNow
+        server_time_utc = DateTime.UtcNow,
+        config_version = profile.Version,
+        profile_sha256 = profile.ProfileSha256,
+        rng_version = profile.Rng.VersionId,
+        paytable_version = profile.PaytableVersion,
+        bonus_rule_version = profile.BonusRules.VersionId
     });
 }).AllowAnonymous();
 
