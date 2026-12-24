@@ -448,7 +448,13 @@ public sealed record EngineConfig(
 	decimal JackpotFourOfAKindStart = 200_000m,
 	decimal JackpotFullHouseStart = 1_000_000m,
 	decimal JackpotStraightFlushStart = 1_000_000m,
-	decimal JackpotKentStart = 500_000m
+	decimal JackpotKentStart = 500_000m,
+
+	// === Operator RTP Transparency ===
+	// The admin dashboard must not present a tiny live sample as a measured RTP.
+	// This threshold only controls the confidence label; it does not change payouts,
+	// player-facing odds, or the RNG.
+	int MinimumObservedRtpSampleSize = 10_000
 )
 {
 	public static EngineConfig Default { get; } = new();

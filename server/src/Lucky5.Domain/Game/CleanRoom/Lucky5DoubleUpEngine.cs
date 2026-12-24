@@ -1,5 +1,44 @@
 namespace Lucky5.Domain.Game.CleanRoom;
 
+/// <summary>
+/// Classification of one double-up guess. <see cref="Tie"/> is a losing outcome in the live
+/// resolver (equal ranks without an automatic win) and is reported separately for accounting.
+/// </summary>
+public enum DoubleUpGuessOutcome
+{
+	Win,
+	Tie,
+	Lose
+}
+
+/// <summary>
+/// Exact remaining-deck counts for both Big and Small branches at a double-up decision point.
+/// Counts include the dealer card and every visible or already revealed card in the exclusion set.
+/// A card that wins both ways (challenger 5♠, or an Ace subject to the Ace safety rule) is counted
+/// once in each winning branch and never in <see cref="TieCards"/>.
+/// </summary>
+public readonly record struct DoubleUpGuessProbability(
+	int RemainingCards,
+	int BigWinCards,
+	int SmallWinCards,
+	int TieCards)
+{
+	public int WinCards(BigSmallGuess guess) => guess switch
+	{
+		BigSmallGuess.Big => BigWinCards,
+		BigSmallGuess.Small => SmallWinCards,
+		_ => throw new ArgumentOutOfRangeException(nameof(guess), guess, "Unsupported double-up guess.")
+	};
+
+	public int LossCards(BigSmallGuess guess) => RemainingCards - WinCards(guess) - TieCards;
+
+	public double WinProbability(BigSmallGuess guess)
+		=> RemainingCards == 0 ? 0d : (double)WinCards(guess) / RemainingCards;
+
+	public double TieProbability
+		=> RemainingCards == 0 ? 0d : (double)TieCards / RemainingCards;
+}
+
 public static class Lucky5DoubleUpEngine
 {
 	public static Lucky5DoubleUpSession Start(
@@ -279,6 +318,85 @@ public static class Lucky5DoubleUpEngine
 			loseSession);
 	}
 
+	/// <summary>
+	/// Classifies one guess under the same predicate as <see cref="ResolveGuess"/>.
+	/// A tie (equal ranks with no automatic win) resolves as a loss in live play.
+	/// </summary>
+	public static DoubleUpGuessOutcome ClassifyGuess(
+		CleanRoomCard dealerCard,
+		CleanRoomCard challengerCard,
+		BigSmallGuess guess,
+		Lucky5DoubleUpOptions? options = null)
+	{
+		var resolvedOptions = options ?? new Lucky5DoubleUpOptions();
+		if (IsWinningGuess(dealerCard, challengerCard, guess, resolvedOptions))
+		{
+			return DoubleUpGuessOutcome.Win;
+		}
+
+		return challengerCard.Rank == dealerCard.Rank
+			? DoubleUpGuessOutcome.Tie
+			: DoubleUpGuessOutcome.Lose;
+	}
+
+	/// <summary>
+	/// Returns exact remaining-deck outcome counts for Big and Small from the supplied visible
+	/// cards. Pass every revealed card (including the current dealer) in <paramref name="visibleCards"/>;
+	/// the dealer is added automatically. Unrevealed deck composition is never inspected.
+	/// </summary>
+	public static DoubleUpGuessProbability MeasureGuessProbabilities(
+		CleanRoomCard dealerCard,
+		IEnumerable<CleanRoomCard>? visibleCards = null,
+		Lucky5DoubleUpOptions? options = null)
+	{
+		var resolvedOptions = options ?? new Lucky5DoubleUpOptions();
+		var excluded = new HashSet<CleanRoomCard>();
+		if (visibleCards is not null)
+		{
+			foreach (var card in visibleCards)
+			{
+				excluded.Add(card);
+			}
+		}
+
+		excluded.Add(dealerCard);
+		return MeasureRemainingDeckProbabilities(
+			dealerCard,
+			FiveCardDrawEngine.BuildStandardDeck().Where(card => !excluded.Contains(card)),
+			resolvedOptions);
+	}
+
+	/// <summary>
+	/// Returns exact outcome counts for an explicit multiset of cards that can still be drawn.
+	/// The caller supplies the remaining cards (excluding every already revealed card) and must
+	/// preserve duplicates: a production pressure deck may contain repeated or removed cards.
+	/// The dealer card must not be silently removed from this multiset; a duplicate dealer-rank
+	/// card is a legitimate remaining challenger and counts as a tie unless an automatic win applies.
+	/// </summary>
+	public static DoubleUpGuessProbability MeasureRemainingDeckProbabilities(
+		CleanRoomCard dealerCard,
+		IEnumerable<CleanRoomCard> remainingCards,
+		Lucky5DoubleUpOptions? options = null)
+	{
+		ArgumentNullException.ThrowIfNull(remainingCards);
+		var resolvedOptions = options ?? new Lucky5DoubleUpOptions();
+		var remaining = 0;
+		var bigWins = 0;
+		var smallWins = 0;
+		var ties = 0;
+		foreach (var challenger in remainingCards)
+		{
+			remaining++;
+			var bigWin = IsWinningGuess(dealerCard, challenger, BigSmallGuess.Big, resolvedOptions);
+			var smallWin = IsWinningGuess(dealerCard, challenger, BigSmallGuess.Small, resolvedOptions);
+			if (bigWin) bigWins++;
+			if (smallWin) smallWins++;
+			if (!bigWin && !smallWin) ties++;
+		}
+
+		return new DoubleUpGuessProbability(remaining, bigWins, smallWins, ties);
+	}
+
 	private static bool IsWinningGuess(
 		CleanRoomCard dealerCard,
 		CleanRoomCard challengerCard,
@@ -393,4 +511,3 @@ public static class Lucky5DoubleUpEngine
 		}
 	}
 }
-

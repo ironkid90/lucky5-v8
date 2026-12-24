@@ -1,5 +1,7 @@
 # Lucky5 Milestone 4 — Signed 30M-Hand Multi-Seed RTP Benchmark Report
 
+> **Superseded for the Phase A 30M-per-cabinet requirement.** This historical report sampled `10,000,000` hands per cabinet (`30,000,000` total). Its title's "30M" is the three-cabinet total, not 30M per cabinet. See [`phase-a-rtp-benchmark-30m-2026-12.md`](phase-a-rtp-benchmark-30m-2026-12.md) for the 30M-per-cabinet benchmark with exact probability/tie accounting, settlement separation, liability statistics and bounded live-service validation.
+
 ## Frozen Profile & Cryptographic Provenance
 - **Profile ID / Version:** `lucky5-lebanese-cabinet` / `2026.12-v1`
 - **Profile SHA-256:** `04e150a9b120fbc5ecd291e1ee29cab16f1f492e7f418041013706c3e38e0108`

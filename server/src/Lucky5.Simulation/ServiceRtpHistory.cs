@@ -13,6 +13,8 @@ internal sealed record RtpHistoryRow(int Cabinet, decimal MinBet, decimal CloseT
     public decimal Debits => Totals.DealDebits + Totals.DrawDebits;
     public decimal Paid => Totals.SplitAwards + Totals.DirectAwards + Totals.DoubleUpAwards;
     public double Rtp => (double)(Paid / Debits);
+    public decimal OpeningDrawAwards => Totals.BaseDrawAwards + Totals.JackpotDrawAwards;
+    public decimal DoubleUpNetAwards => Totals.SplitAwards + Totals.DoubleUpAwards - (Totals.OriginalAwards - Totals.DirectAwards);
 }
 
 internal sealed class RtpTotals
@@ -20,8 +22,21 @@ internal sealed class RtpTotals
     public decimal DealDebits, DrawDebits, SplitAwards, DirectAwards, DoubleUpAwards, CashIn, CashOut;
     public decimal OriginalAwards, JackpotFaceAwards, PoolGrowth, PoolResets;
     public decimal SafeFailAwards, BoardCloseAwards;
+    // Extended separation and liability accounting (additive; frozen CSV columns are unchanged).
+    public decimal BaseDrawAwards, JackpotDrawAwards;
+    public decimal MaxPeakExposure, SumPeakExposure, WorstMachineDrawdown;
+    public decimal CumulativeNet, PeakNet;
     public int PartialDeals, PartialDraws, ZeroDraws, Visits, Closes, BoardCloses, JackpotHits, KentHits;
     public int BoardStarts, Guesses, Switches, LuckySwitches, SafeFails, Splits, LaterStepSplits, Losses, ChosenOverrides;
+    public int MaxChainLength;
+    public int ModeledGuesses, GuessesBig, GuessesSmall, GuessWins, GuessTies, GuessLosses;
+    public long ModeledWinCards, ModeledTieCards, ModeledLossCards, ModeledRemainingCards, ModeledBigWinCards, ModeledSmallWinCards;
+    public double ModeledWinProbabilitySum;
+    public int ModifiedDeckGuesses;
+    public long SessionDeckWinCards, SessionDeckTieCards, SessionDeckLossCards, SessionDeckRemainingCards, SessionDeckBigWinCards, SessionDeckSmallWinCards;
+    public double SessionDeckWinProbabilitySum;
+    public long LedgerPostings;
+    public Dictionary<decimal, long> ExposureHistogram { get; } = new();
     public int[] SplitsByStep { get; } = new int[ServiceRtpPolicy.OpeningBoardGuesses];
 }
 
@@ -61,6 +76,11 @@ internal static class ServiceRtpHistory
         var pools = state.MachineLedgers[cabinet];
         var openingPools = PoolValues(pools);
         var funding = fixture?.Funding ?? Funding;
+        var specialRules = EngineConfig.Default.ResolvedSpecialRules;
+        var doubleUpOptions = new Lucky5DoubleUpOptions(
+            MaxCreditLimit: Decimal.ToInt32(machine.CloseThreshold),
+            AceCountsHiOrLo: specialRules.AceAutoWinsDoubleUp,
+            LuckyFiveArmsNoLose: specialRules.LuckyFiveSwitchArmsNoLose);
 
         for (var index = 0; index < hands; index++)
         {
@@ -110,10 +130,23 @@ internal static class ServiceRtpHistory
             totals.PoolResets += reset.Sum();
             totals.JackpotFaceAwards += draw.JackpotWon;
             totals.OriginalAwards += draw.WinAmount;
-
             if (draw.WinAmount > 0)
-                await SettleAsync(game, user.Id, cabinet, audit, policy, draw, index, (int)stake);
+            {
+                if (draw.JackpotWon > 0) totals.JackpotDrawAwards += draw.WinAmount;
+                else totals.BaseDrawAwards += draw.WinAmount;
+            }
+
+            var handPeakExposure = 0m;
+            if (draw.WinAmount > 0)
+                handPeakExposure = await SettleAsync(game, user.Id, cabinet, audit, policy, draw, index, (int)stake, doubleUpOptions, state);
             audit.EndHand(round);
+            totals.MaxPeakExposure = Math.Max(totals.MaxPeakExposure, handPeakExposure);
+            totals.SumPeakExposure += handPeakExposure;
+            totals.ExposureHistogram[handPeakExposure] = totals.ExposureHistogram.GetValueOrDefault(handPeakExposure) + 1;
+            totals.CumulativeNet += stake + expectedAnte - round.SettledAmount;
+            if (totals.CumulativeNet > totals.PeakNet) totals.PeakNet = totals.CumulativeNet;
+            var handDrawdown = totals.PeakNet - totals.CumulativeNet;
+            if (handDrawdown > totals.WorstMachineDrawdown) totals.WorstMachineDrawdown = handDrawdown;
 
             var session = await game.GetMachineSessionAsync(user.Id, cabinet, Ct);
             audit.CheckSession(session);
@@ -127,6 +160,7 @@ internal static class ServiceRtpHistory
             }
         }
 
+        totals.LedgerPostings = state.WalletLedger.Count;
         var pending = state.ActiveRounds.Values.Sum(round => round.OutstandingAward);
         var closingPools = PoolValues(pools);
         var result = new RtpHistoryRow(cabinet, machine.MinBet, machine.CloseThreshold, strategy, history,
@@ -135,13 +169,19 @@ internal static class ServiceRtpHistory
         Require(pools.CapitalIn == result.Debits && pools.CapitalOut == result.Paid, "Cabinet capital differs from reconciled postings");
         Require(openingPools.Sum() + totals.PoolGrowth - totals.PoolResets == closingPools.Sum(), "History pool accounting differs");
         Require(audit.Wallet + audit.Machine == OpeningWallet - result.Debits + result.Paid, "History cash accounting differs");
+        Require(totals.ExposureHistogram.Values.Sum() == hands, "Exposure histogram must contain one sample per hand");
+        Require(totals.CumulativeNet == result.Debits - result.Paid, "Cumulative net differs from reconciled postings");
+        Require(totals.BaseDrawAwards + totals.JackpotDrawAwards == totals.OriginalAwards, "Draw award separation differs from the original award total");
+        Require(result.Paid == result.OpeningDrawAwards + result.DoubleUpNetAwards, "Award separation differs from reconciled postings");
         return result;
     }
 
-    private static async Task SettleAsync(GameService game, Guid user, int cabinet, PostingAudit audit,
-        ServiceRtpPolicy policy, DrawResultDto draw, int hand, int stake)
+    private static async Task<decimal> SettleAsync(GameService game, Guid user, int cabinet, PostingAudit audit,
+        ServiceRtpPolicy policy, DrawResultDto draw, int hand, int stake, Lucky5DoubleUpOptions doubleUpOptions,
+        InMemoryDataStore state)
     {
         var round = draw.RoundId;
+        var peak = draw.WinAmount;
         if (draw.DoubleUpAvailable && policy.OpensBoard(hand) && !(await game.GetMachineSessionAsync(user, cabinet, Ct)).IsMachineClosed)
         {
             var board = await game.StartDoubleUpAsync(user, round, Ct);
@@ -149,52 +189,109 @@ internal static class ServiceRtpHistory
             Require(board.Status == "Started" && board.CurrentRoundIndex == 0 && board.CurrentAmount == draw.WinAmount,
                 "Double-up started at the wrong step or amount");
             audit.Totals.BoardStarts++;
+            peak = Math.Max(peak, board.CurrentAmount);
             var seen = new HashSet<CleanRoomCard>();
+            var seenCounts = new Dictionary<CleanRoomCard, int>();
+            void Reveal(CleanRoomCard card)
+            {
+                seen.Add(card);
+                seenCounts[card] = seenCounts.GetValueOrDefault(card) + 1;
+            }
+            Reveal(Card(board.DealerCard!));
             var spentStep = -1;
             var switchedAtStep = false;
-            while (true)
+            var chainGuesses = 0;
+            try
             {
-                var dealer = Card(board.DealerCard!);
-                seen.Add(dealer);
-                var step = board.CurrentRoundIndex;
-                var move = policy.ChooseMove(new VisibleBoard(dealer, seen, step, (int)board.CurrentAmount,
-                    board.SwitchesRemaining, board.IsNoLoseActive, board.CurrentAmount > 1m && spentStep != step, stake), switchedAtStep);
-                if (move.Switch)
+                while (true)
                 {
-                    board = await game.SwitchDealerAsync(user, round, Ct);
-                    audit.Totals.Switches++;
-                    if (board.Status == "MachineClosed") { audit.Terminal(round, board); return; }
+                    peak = Math.Max(peak, board.CurrentAmount);
+                    var dealer = Card(board.DealerCard!);
+                    var step = board.CurrentRoundIndex;
+                    var move = policy.ChooseMove(new VisibleBoard(dealer, seen, step, (int)board.CurrentAmount,
+                        board.SwitchesRemaining, board.IsNoLoseActive, board.CurrentAmount > 1m && spentStep != step, stake), switchedAtStep);
+                    if (move.Switch)
+                    {
+                        board = await game.SwitchDealerAsync(user, round, Ct);
+                        audit.Totals.Switches++;
+                        if (board.Status == "MachineClosed") { audit.Terminal(round, board); return peak; }
+                        audit.NoPostings();
+                        Require(board.Status is "Lucky5" or "Switched" && board.CurrentRoundIndex == step, "SWITCH changed or ended the step");
+                        if (board.Status == "Lucky5") audit.Totals.LuckySwitches++;
+                        peak = Math.Max(peak, board.CurrentAmount);
+                        if (board.DealerCard is not null) Reveal(Card(board.DealerCard));
+                        switchedAtStep = true;
+                        continue;
+                    }
+                    if (move.Guess is null) break;
+                    if (move.Split)
+                    {
+                        var credited = decimal.Floor(board.CurrentAmount / 2);
+                        var split = await game.TakeHalfAsync(user, round, Ct, step);
+                        Require(split.Status == "TookHalf" && split.CurrentRoundIndex == step
+                            && split.CurrentAmount == board.CurrentAmount - credited, "TAKE HALF did not retain the odd remainder");
+                        audit.Post("TakeHalf", credited, round, split.WalletBalance);
+                        audit.Totals.Splits++;
+                        audit.Totals.SplitsByStep[step]++;
+                        if (step > 0) audit.Totals.LaterStepSplits++;
+                        spentStep = step;
+                        peak = Math.Max(peak, split.CurrentAmount);
+                    }
+                    var guess = move.Guess == "Big" ? BigSmallGuess.Big : BigSmallGuess.Small;
+                    var distribution = Lucky5DoubleUpEngine.MeasureGuessProbabilities(dealer, seen, doubleUpOptions);
+                    // Exact remaining-deck counts for the actual session deck multiset. In live
+                    // GameService the MachinePolicy pressure/recovery deck may add or remove cards;
+                    // this counts every remaining card by value without using its deck order.
+                    var sessionDeck = state.ActiveRounds[round].DoubleUpSession?.Deck;
+                    var sessionDistribution = sessionDeck is null
+                        ? distribution
+                        : Lucky5DoubleUpEngine.MeasureRemainingDeckProbabilities(dealer, RemainingUnseen(sessionDeck, seenCounts), doubleUpOptions);
+                    if (sessionDistribution != distribution) audit.Totals.ModifiedDeckGuesses++;
+                    audit.Totals.ModeledGuesses++;
+                    if (guess == BigSmallGuess.Big) audit.Totals.GuessesBig++;
+                    else audit.Totals.GuessesSmall++;
+                    audit.Totals.ModeledWinCards += distribution.WinCards(guess);
+                    audit.Totals.ModeledLossCards += distribution.LossCards(guess);
+                    audit.Totals.ModeledTieCards += distribution.TieCards;
+                    audit.Totals.ModeledRemainingCards += distribution.RemainingCards;
+                    audit.Totals.ModeledBigWinCards += distribution.BigWinCards;
+                    audit.Totals.ModeledSmallWinCards += distribution.SmallWinCards;
+                    audit.Totals.ModeledWinProbabilitySum += distribution.WinProbability(guess);
+                    audit.Totals.SessionDeckWinCards += sessionDistribution.WinCards(guess);
+                    audit.Totals.SessionDeckLossCards += sessionDistribution.LossCards(guess);
+                    audit.Totals.SessionDeckTieCards += sessionDistribution.TieCards;
+                    audit.Totals.SessionDeckRemainingCards += sessionDistribution.RemainingCards;
+                    audit.Totals.SessionDeckBigWinCards += sessionDistribution.BigWinCards;
+                    audit.Totals.SessionDeckSmallWinCards += sessionDistribution.SmallWinCards;
+                    audit.Totals.SessionDeckWinProbabilitySum += sessionDistribution.WinProbability(guess);
+                    board = await game.GuessDoubleUpAsync(user, round, move.Guess, Ct);
+                    audit.Totals.Guesses++;
+                    chainGuesses++;
+                    peak = Math.Max(peak, board.CurrentAmount);
+                    if (board.ChallengerCard is not null)
+                    {
+                        var challenger = Card(board.ChallengerCard);
+                        var actual = Lucky5DoubleUpEngine.ClassifyGuess(dealer, challenger, guess, doubleUpOptions);
+                        if (actual == DoubleUpGuessOutcome.Win) audit.Totals.GuessWins++;
+                        else if (actual == DoubleUpGuessOutcome.Tie) audit.Totals.GuessTies++;
+                        else audit.Totals.GuessLosses++;
+                        Reveal(challenger);
+                    }
+                    if (board.Status != "Win") { audit.Terminal(round, board); return peak; }
                     audit.NoPostings();
-                    Require(board.Status is "Lucky5" or "Switched" && board.CurrentRoundIndex == step, "SWITCH changed or ended the step");
-                    if (board.Status == "Lucky5") audit.Totals.LuckySwitches++;
-                    switchedAtStep = true;
-                    continue;
+                    Require(board.CurrentRoundIndex == step + 1 && board.WalletBalance == audit.Machine,
+                        "Nonterminal guess posted credits or failed to advance exactly one step");
+                    switchedAtStep = false;
                 }
-                if (move.Guess is null) break;
-                if (move.Split)
-                {
-                    var credited = decimal.Floor(board.CurrentAmount / 2);
-                    var split = await game.TakeHalfAsync(user, round, Ct, step);
-                    Require(split.Status == "TookHalf" && split.CurrentRoundIndex == step
-                        && split.CurrentAmount == board.CurrentAmount - credited, "TAKE HALF did not retain the odd remainder");
-                    audit.Post("TakeHalf", credited, round, split.WalletBalance);
-                    audit.Totals.Splits++;
-                    audit.Totals.SplitsByStep[step]++;
-                    if (step > 0) audit.Totals.LaterStepSplits++;
-                    spentStep = step;
-                }
-                board = await game.GuessDoubleUpAsync(user, round, move.Guess, Ct);
-                audit.Totals.Guesses++;
-                if (board.Status != "Win") { audit.Terminal(round, board); return; }
-                audit.NoPostings();
-                Require(board.CurrentRoundIndex == step + 1 && board.WalletBalance == audit.Machine,
-                    "Nonterminal guess posted credits or failed to advance exactly one step");
-                if (board.ChallengerCard is not null) seen.Add(Card(board.ChallengerCard));
-                switchedAtStep = false;
+                var terminal = await game.CashoutDoubleUpAsync(user, round, Ct);
+                Require(terminal.CurrentAmount == board.CurrentAmount, "Collection receipt differs from the outstanding board");
+                peak = Math.Max(peak, board.CurrentAmount);
+                audit.Post("DoubleUpCashout", board.CurrentAmount, round, terminal.WalletBalance);
             }
-            var terminal = await game.CashoutDoubleUpAsync(user, round, Ct);
-            Require(terminal.CurrentAmount == board.CurrentAmount, "Collection receipt differs from the outstanding board");
-            audit.Post("DoubleUpCashout", board.CurrentAmount, round, terminal.WalletBalance);
+            finally
+            {
+                audit.Totals.MaxChainLength = Math.Max(audit.Totals.MaxChainLength, chainGuesses);
+            }
         }
         else
         {
@@ -202,9 +299,31 @@ internal static class ServiceRtpHistory
             Require(terminal.CurrentAmount == draw.WinAmount, "Collection receipt differs from the outstanding draw award");
             audit.Post("Cashout", draw.WinAmount, round, terminal.WalletBalance);
         }
+        return peak;
     }
 
     private static CleanRoomCard Card(PokerCardDto card) => CleanRoomCard.FromCode(card.Code!);
+
+    // Removes one copy of every already revealed card from a copy of the session deck,
+    // preserving duplicate cards and never inspecting the order of the remaining cards.
+    private static List<CleanRoomCard> RemainingUnseen(CleanRoomCard[] deck, Dictionary<CleanRoomCard, int> seenCounts)
+    {
+        var left = new Dictionary<CleanRoomCard, int>(seenCounts);
+        var remaining = new List<CleanRoomCard>(deck.Length);
+        foreach (var card in deck)
+        {
+            if (left.TryGetValue(card, out var count) && count > 0)
+            {
+                left[card] = count - 1;
+                continue;
+            }
+
+            remaining.Add(card);
+        }
+
+        return remaining;
+    }
+
     private static decimal[] PoolValues(MachineLedgerState ledger) =>
         [ledger.JackpotFullHouse, ledger.JackpotFourOfAKindA, ledger.JackpotFourOfAKindB, ledger.JackpotStraightFlush, ledger.JackpotKent];
 

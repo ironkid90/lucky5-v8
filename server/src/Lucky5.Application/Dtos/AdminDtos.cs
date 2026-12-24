@@ -49,8 +49,8 @@ public sealed record AdminMachineDto(
     int ConsecutiveLosses,
     int RoundsSinceMediumWin,
     int CooldownRemaining,
-    decimal NetSinceLastClose,
-    int RoundsSinceLucky5Hit,
+	decimal NetSinceLastClose,
+	int RoundsSinceLucky5Hit,
     DateTime LastRoundUtc,
     decimal JackpotFullHouse,
     int JackpotFullHouseRank,
@@ -58,9 +58,12 @@ public sealed record AdminMachineDto(
     decimal JackpotFourOfAKindB,
     int ActiveFourOfAKindSlot,
     decimal JackpotStraightFlush,
-    int ActiveRounds,
-    int ActivePlayers,
-    IReadOnlyList<AdminMachineSessionDto> Sessions);
+	int ActiveRounds,
+	int ActivePlayers,
+	IReadOnlyList<AdminMachineSessionDto> Sessions,
+	int ObservedRtpMinimumSampleSize,
+	string ObservedRtpConfidenceStatus,
+	bool ObservedRtpSufficientSample);
 
 public sealed record AdminDashboardDto(
     int UserCount,
@@ -75,10 +78,14 @@ public sealed record AdminDashboardDto(
     int RecoverableRounds,
     int CabinetDeviceCount,
     int ActiveCabinetDeviceSessions,
-    int RevokedCabinetDeviceCount,
-    decimal TotalCapitalIn,
-    decimal TotalCapitalOut,
-    decimal ObservedRtp);
+	int RevokedCabinetDeviceCount,
+	decimal TotalCapitalIn,
+	decimal TotalCapitalOut,
+	decimal ObservedRtp,
+	int ObservedRtpSampleSize,
+	int ObservedRtpMinimumSampleSize,
+	string ObservedRtpConfidenceStatus,
+	bool ObservedRtpSufficientSample);
 
 public sealed record AdminActiveRoundDto(
     Guid RoundId,

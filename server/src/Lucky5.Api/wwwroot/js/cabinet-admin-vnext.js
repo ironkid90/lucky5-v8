@@ -23,6 +23,58 @@
         : String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch])));
     const fmt = (value) => (typeof formatNum === 'function' ? formatNum(value) : Number(value || 0).toLocaleString('en-US'));
     const fmtDate = (value) => (typeof formatTransactionDate === 'function' ? formatTransactionDate(value) : String(value || '—'));
+    const GUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+    function normalizeRoundGuid(value) {
+        const guid = String(value ?? '').trim().toLowerCase();
+        return GUID_PATTERN.test(guid) ? guid : '';
+    }
+
+    /**
+     * Pure presentation policy for the admin observed-RTP card. The raw ratio stays
+     * available as a diagnostic, but an undersized sample is never presented as the
+     * headline RTP. No confidence interval is inferred from the observed ratio.
+     */
+    function observedRtpPresentation(summary = {}) {
+        const rounds = Math.max(0, Math.trunc(Number(summary.sampleSize ?? summary.rounds ?? 0) || 0));
+        const minimum = Math.max(0, Math.trunc(Number(summary.minimumSampleSize ?? summary.minimumRounds ?? 0) || 0));
+        const observedRtp = Number(summary.observedRtp ?? 0);
+        const ratio = Number.isFinite(observedRtp) ? `${(observedRtp * 100).toFixed(2)}%` : '—';
+        const derivedStatus = rounds <= 0
+            ? 'no-sample'
+            : (minimum > 0 && rounds < minimum ? 'insufficient-sample' : 'minimum-sample-met');
+        const status = String(summary.confidenceStatus || derivedStatus);
+        const sample = `${rounds.toLocaleString('en-US')} / ${minimum.toLocaleString('en-US')} ROUNDS`;
+
+        if (rounds <= 0 || status === 'no-sample') {
+            return {
+                value: 'NO SAMPLE',
+                headline: ratio,
+                detail: `SAMPLE ${sample} • CONFIDENCE: NO SAMPLE • OBSERVED RATIO ${ratio}`,
+                confidence: 'NO SAMPLE',
+                tone: 'muted',
+                sufficient: false
+            };
+        }
+        if (status === 'insufficient-sample' || (minimum > 0 && rounds < minimum)) {
+            return {
+                value: 'INSUFFICIENT SAMPLE',
+                headline: ratio,
+                detail: `SAMPLE ${sample} • CONFIDENCE: NOT ESTABLISHED • OBSERVED RATIO ${ratio} — NOT AN RTP ESTIMATE`,
+                confidence: 'NOT ESTABLISHED',
+                tone: 'warn',
+                sufficient: false
+            };
+        }
+        return {
+            value: ratio,
+            headline: ratio,
+            detail: `SAMPLE ${sample} • CONFIDENCE: DESCRIPTIVE ONLY — NO INTERVAL`,
+            confidence: 'DESCRIPTIVE ONLY',
+            tone: 'good',
+            sufficient: true
+        };
+    }
 
     function normalizeRole(role) {
         return String(role || 'player').trim().toLowerCase();
@@ -197,6 +249,7 @@
             rounds.forEach(round => {
                 const row = document.createElement('div');
                 row.className = 'wallet-history-row admin-data-row';
+                row.dataset.roundGuid = round.roundId;
                 row.innerHTML = `
                     <div class="wallet-history-info">
                         <div class="wallet-history-type">ROUND ${esc(shortId(round.roundId))} <span class="admin-badge ${round.isCompleted ? (round.outstandingAward > 0 ? 'is-warn' : 'is-good') : 'is-muted'}">${round.isCompleted ? (round.outstandingAward > 0 ? 'SETTLEMENT PENDING' : 'SETTLED') : 'IN PROGRESS'}</span></div>
@@ -204,13 +257,14 @@
                         <div class="wallet-history-date">BET ${fmt(round.betAmount)} • WIN ${fmt(round.winAmount)} • SETTLED ${fmt(round.settledAmount)} • PENDING ${fmt(round.outstandingAward)} • ${esc(fmtDate(round.createdUtc))}</div>
                     </div>
                     <div class="admin-row-actions">
-                        <button class="lobby-btn lobby-btn-sm" data-inspect-round="${esc(round.roundId)}">INSPECT</button>
+                        <button class="lobby-btn lobby-btn-sm" type="button" data-inspect-round data-round-guid="${esc(round.roundId)}">INSPECT</button>
                     </div>
                 `;
                 wrap.appendChild(row);
-            });
-            wrap.querySelectorAll('[data-inspect-round]').forEach(btn => {
-                btn.addEventListener('click', () => inspectAdminRound(btn.dataset.inspectRound));
+                // Bind the row's authoritative GUID directly to its own button. Never
+                // round-trip the identifier through an attribute or dataset lookup.
+                const inspectButton = row.querySelector('[data-inspect-round]');
+                inspectButton?.addEventListener('click', () => inspectAdminRound(round.roundId));
             });
         } catch (error) {
             wrap.innerHTML = `<div class="wallet-history-empty">${esc(error.message)}</div>`;
@@ -266,12 +320,13 @@
     }
 
     async function inspectAdminRound(roundId) {
-        if (!roundId || !/^[0-9a-fA-F-]{36}$/.test(String(roundId))) {
+        const normalizedRoundId = normalizeRoundGuid(roundId);
+        if (!normalizedRoundId) {
             await customAlert('INVALID ROUND ID', 'Enter a valid round GUID to inspect.');
             return;
         }
         try {
-            const detail = await apiCall('GET', GAME_CONFIG.api.adminRoundInspect(roundId));
+            const detail = await apiCall('GET', GAME_CONFIG.api.adminRoundInspect(normalizedRoundId));
             renderAdminRoundDetail(detail);
         } catch (error) {
             await customAlert('ROUND INSPECT FAILED', error.message);
@@ -407,6 +462,8 @@
         replayAdminRound,
         runAdminQaAction,
         loadAdminAgentRegistry,
-        exportRedactedAuditCsv
+        exportRedactedAuditCsv,
+        normalizeRoundGuid,
+        observedRtpPresentation
     });
 })(typeof window !== 'undefined' ? window : globalThis);

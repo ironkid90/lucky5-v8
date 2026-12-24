@@ -2398,6 +2398,10 @@ test.describe('Milestone 6 admin, role separation, round inspector, QA actions a
             await page.evaluate(() => showAdmin());
             await expect(page.locator('#admin-screen.active')).toBeVisible({ timeout: 15000 });
             await expect(page.locator('#admin-role-banner')).toContainText('ADMIN — ADMIN FULL CONTROL');
+            // Observed RTP must never present an undersized live sample as a measured rate.
+            await expect(page.locator('#db-stat-rtp')).toHaveText('INSUFFICIENT SAMPLE', { timeout: 15000 });
+            await expect(page.locator('#db-stat-rtp-meta')).toContainText(/SAMPLE \d[\d,]* \/ 10,000 ROUNDS/);
+            await expect(page.locator('#db-stat-rtp-meta')).toContainText('CONFIDENCE: NOT ESTABLISHED');
 
             // Machine overview: configuration version, connections, liabilities, deployed SHA
             await page.locator('.admin-tab-btn[data-tab="machines"]').click();
@@ -2409,9 +2413,11 @@ test.describe('Milestone 6 admin, role separation, round inspector, QA actions a
             // Round inspector + recorded-fact replay
             await page.locator('.admin-tab-btn[data-tab="rounds"]').click();
             await expect(page.locator('#admin-rounds-list')).toContainText(roundId.replace(/-/g, '').slice(0, 10).toUpperCase());
-            await page.locator('#admin-round-id').fill(roundId);
-            await page.locator('#admin-round-inspect-btn').click();
+            // Click the row's INSPECT button itself. This is the regression path that
+            // previously surfaced INVALID ROUND ID instead of the selected GUID.
+            await page.locator(`#admin-rounds-list [data-round-guid="${roundId}"] [data-inspect-round]`).click();
             await expect(page.locator('#admin-round-detail')).toBeVisible({ timeout: 15000 });
+            await expect(page.locator('#admin-round-detail')).toContainText(roundId.replace(/-/g, '').slice(0, 10).toUpperCase());
             await expect(page.locator('#admin-round-detail')).toContainText('COMMAND SEQUENCE');
             await expect(page.locator('#admin-round-detail')).toContainText('TAKE HALF');
             await expect(page.locator('#admin-round-detail')).toContainText('TOTAL DEBITS');

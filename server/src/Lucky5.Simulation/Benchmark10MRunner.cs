@@ -39,6 +39,26 @@ internal static class Benchmark10MRunner
         public long KentHits;
         public double SumRtp;
         public double SumRtpSq;
+        // Extended settlement separation, liability and exact probability/tie accounting.
+        public decimal TakeHalfPaid;
+        public decimal DoubleUpAtRiskNet;
+        public long DoubleUpTies;
+        public long DoubleUpStepLosses;
+        public long SumChainLength;
+        public int MaxChainLength;
+        public decimal SumPeakExposure;
+        public decimal MaxPeakExposure;
+        public Dictionary<decimal, long> ExposureHistogram = new();
+        public DrawdownSegment Drawdown = new();
+        public long ModeledGuesses;
+        public long ChosenBig;
+        public long ChosenSmall;
+        public long ModeledWinCards;
+        public long ModeledTieCards;
+        public long ModeledLossCards;
+        public long ModeledRemainingCards;
+        public long ModeledBigWinCards;
+        public long ModeledSmallWinCards;
 
         public void Merge(StrategyAccumulator other)
         {
@@ -57,8 +77,60 @@ internal static class Benchmark10MRunner
             KentHits += other.KentHits;
             SumRtp += other.SumRtp;
             SumRtpSq += other.SumRtpSq;
+            TakeHalfPaid += other.TakeHalfPaid;
+            DoubleUpAtRiskNet += other.DoubleUpAtRiskNet;
+            DoubleUpTies += other.DoubleUpTies;
+            DoubleUpStepLosses += other.DoubleUpStepLosses;
+            SumChainLength += other.SumChainLength;
+            if (other.MaxChainLength > MaxChainLength) MaxChainLength = other.MaxChainLength;
+            SumPeakExposure += other.SumPeakExposure;
+            if (other.MaxPeakExposure > MaxPeakExposure) MaxPeakExposure = other.MaxPeakExposure;
+            foreach (var entry in other.ExposureHistogram)
+                ExposureHistogram[entry.Key] = ExposureHistogram.GetValueOrDefault(entry.Key) + entry.Value;
+            Drawdown.Append(other.Drawdown);
+            ModeledGuesses += other.ModeledGuesses;
+            ChosenBig += other.ChosenBig;
+            ChosenSmall += other.ChosenSmall;
+            ModeledWinCards += other.ModeledWinCards;
+            ModeledTieCards += other.ModeledTieCards;
+            ModeledLossCards += other.ModeledLossCards;
+            ModeledRemainingCards += other.ModeledRemainingCards;
+            ModeledBigWinCards += other.ModeledBigWinCards;
+            ModeledSmallWinCards += other.ModeledSmallWinCards;
         }
     }
+
+    // Cumulative cabinet net path (debits minus realized awards). Append combines two
+    // hand-sequence segments in seed order so peak-to-trough drawdown is exact across seeds.
+    private sealed class DrawdownSegment
+    {
+        public decimal End;
+        public decimal Peak;
+        public decimal Min;
+        public decimal MaxDrawdown;
+
+        public void Add(decimal net)
+        {
+            End += net;
+            if (End > Peak) Peak = End;
+            if (End < Min) Min = End;
+            var drawdown = Peak - End;
+            if (drawdown > MaxDrawdown) MaxDrawdown = drawdown;
+        }
+
+        public void Append(DrawdownSegment next)
+        {
+            var cross = Peak - (End + next.Min);
+            if (cross > MaxDrawdown) MaxDrawdown = Math.Max(cross, MaxDrawdown);
+            if (next.MaxDrawdown > MaxDrawdown) MaxDrawdown = next.MaxDrawdown;
+            if (End + next.Peak > Peak) Peak = End + next.Peak;
+            if (End + next.Min < Min) Min = End + next.Min;
+            End += next.End;
+        }
+    }
+
+    private readonly record struct DoubleUpOutcome(
+        decimal Settled, decimal TakeHalfBanked, decimal PeakExposure, int ChainLength);
 
     private sealed class MaskAccumulator
     {
@@ -128,7 +200,8 @@ internal static class Benchmark10MRunner
             var extraHands = handsPerCabinet % seeds;
 
             // Execute all seeds in parallel across CPU cores using strictly fixed CleanRoom RNG/paytable.
-            var lockObj = new object();
+            var seedStrategies = new Dictionary<BenchStrategy, StrategyAccumulator>[seeds];
+            var seedMasks = new MaskAccumulator[seeds][];
             Parallel.For(0, seeds, seedIndex =>
             {
                 var seedHands = handsPerSeed + (seedIndex < extraHands ? 1 : 0);
@@ -136,13 +209,15 @@ internal static class Benchmark10MRunner
                 var localMasks = Enumerable.Range(0, 32).Select(_ => new MaskAccumulator()).ToArray();
 
                 RunSeedSlice(cab, seedList[seedIndex], seedHands, localStrategies, localMasks);
-
-                lock (lockObj)
-                {
-                    foreach (var s in strategies) strategyTotals[s].Merge(localStrategies[s]);
-                    for (var m = 0; m < 32; m++) maskTotals[m].Merge(localMasks[m]);
-                }
+                seedStrategies[seedIndex] = localStrategies;
+                seedMasks[seedIndex] = localMasks;
             });
+            // Merge in fixed seed order so drawdown segments concatenate deterministically.
+            for (var seedIndex = 0; seedIndex < seeds; seedIndex++)
+            {
+                foreach (var s in strategies) strategyTotals[s].Merge(seedStrategies[seedIndex][s]);
+                for (var m = 0; m < 32; m++) maskTotals[m].Merge(seedMasks[seedIndex][m]);
+            }
 
             // Service agreement verification: run the live GameService on deterministic seeds and reconcile zero pending liability.
             var serviceSeed = DeterministicSeed.FromString($"{BenchmarkProtocol}:service-agreement:cab={cab.MachineId}");
@@ -177,6 +252,19 @@ internal static class Benchmark10MRunner
                 },
                 strategies = strategyRows,
                 hold_masks_32 = maskRows,
+                settlement_separation = new
+                {
+                    base_paid_no_bonus = strategyTotals.Values.Sum(a => a.BasePaidNoBonus),
+                    jackpot_bonus_paid = strategyTotals.Values.Sum(a => a.BonusPaid),
+                    take_half_paid = strategyTotals.Values.Sum(a => a.TakeHalfPaid),
+                    double_up_at_risk_net = strategyTotals.Values.Sum(a => a.DoubleUpAtRiskNet),
+                    total_paid = strategyTotals.Values.Sum(a => a.TotalPaid),
+                    pending_awards = strategyTotals.Values.Sum(a => a.PendingLiability),
+                    identity_holds = strategyTotals.Values.All(a =>
+                        a.BasePaidNoBonus + a.BonusPaid + a.TakeHalfPaid + a.DoubleUpAtRiskNet == a.TotalPaid
+                        && a.TakeHalfPaid + a.DoubleUpAtRiskNet == a.DoubleUpNetDelta),
+                    wallet_settlement = "not-modelled-in-fixed-rng-benchmark; see bounded live GameService service_agreement and docs/benchmarks for ledger reconciliation"
+                },
                 service_agreement = new
                 {
                     hands_per_strategy = serviceCheckHands,
@@ -185,7 +273,26 @@ internal static class Benchmark10MRunner
                         debits = serviceCollect.Debits,
                         paid = serviceCollect.Paid,
                         rtp = Math.Round(serviceCollect.Rtp, 6),
-                        pending_liability = serviceCollect.Pending
+                        pending_liability = serviceCollect.Pending,
+                        base_draw_awards = serviceCollect.Totals.BaseDrawAwards,
+                        jackpot_draw_awards = serviceCollect.Totals.JackpotDrawAwards,
+                        take_half_awards = serviceCollect.Totals.SplitAwards,
+                        double_up_net = serviceCollect.DoubleUpNetAwards,
+                        max_chain_length = serviceCollect.Totals.MaxChainLength,
+                        mean_chain_length = serviceCollect.Totals.BoardStarts > 0
+                            ? Math.Round((double)serviceCollect.Totals.Guesses / serviceCollect.Totals.BoardStarts, 6) : 0d,
+                        max_peak_exposure = serviceCollect.Totals.MaxPeakExposure,
+                        p95_peak_exposure = ServiceRtpLiability.Percentile(serviceCollect.Totals.ExposureHistogram, 0.95),
+                        p99_peak_exposure = ServiceRtpLiability.Percentile(serviceCollect.Totals.ExposureHistogram, 0.99),
+                        worst_machine_drawdown = serviceCollect.Totals.WorstMachineDrawdown,
+                        modeled_guesses = serviceCollect.Totals.ModeledGuesses,
+                        modeled_win_cards = serviceCollect.Totals.ModeledWinCards,
+                        modeled_tie_cards = serviceCollect.Totals.ModeledTieCards,
+                        modeled_remaining_cards = serviceCollect.Totals.ModeledRemainingCards,
+                        guess_wins = serviceCollect.Totals.GuessWins,
+                        guess_ties = serviceCollect.Totals.GuessTies,
+                        guess_losses = serviceCollect.Totals.GuessLosses,
+                        ledger_postings = serviceCollect.Totals.LedgerPostings
                     },
                     mixed_with_take_half = new
                     {
@@ -193,7 +300,26 @@ internal static class Benchmark10MRunner
                         paid = serviceSplit.Paid,
                         rtp = Math.Round(serviceSplit.Rtp, 6),
                         pending_liability = serviceSplit.Pending,
-                        splits = serviceSplit.Totals.Splits
+                        splits = serviceSplit.Totals.Splits,
+                        base_draw_awards = serviceSplit.Totals.BaseDrawAwards,
+                        jackpot_draw_awards = serviceSplit.Totals.JackpotDrawAwards,
+                        take_half_awards = serviceSplit.Totals.SplitAwards,
+                        double_up_net = serviceSplit.DoubleUpNetAwards,
+                        max_chain_length = serviceSplit.Totals.MaxChainLength,
+                        mean_chain_length = serviceSplit.Totals.BoardStarts > 0
+                            ? Math.Round((double)serviceSplit.Totals.Guesses / serviceSplit.Totals.BoardStarts, 6) : 0d,
+                        max_peak_exposure = serviceSplit.Totals.MaxPeakExposure,
+                        p95_peak_exposure = ServiceRtpLiability.Percentile(serviceSplit.Totals.ExposureHistogram, 0.95),
+                        p99_peak_exposure = ServiceRtpLiability.Percentile(serviceSplit.Totals.ExposureHistogram, 0.99),
+                        worst_machine_drawdown = serviceSplit.Totals.WorstMachineDrawdown,
+                        modeled_guesses = serviceSplit.Totals.ModeledGuesses,
+                        modeled_win_cards = serviceSplit.Totals.ModeledWinCards,
+                        modeled_tie_cards = serviceSplit.Totals.ModeledTieCards,
+                        modeled_remaining_cards = serviceSplit.Totals.ModeledRemainingCards,
+                        guess_wins = serviceSplit.Totals.GuessWins,
+                        guess_ties = serviceSplit.Totals.GuessTies,
+                        guess_losses = serviceSplit.Totals.GuessLosses,
+                        ledger_postings = serviceSplit.Totals.LedgerPostings
                     }
                 }
             });
@@ -205,6 +331,7 @@ internal static class Benchmark10MRunner
         {
             schema_version = "lucky5.rtp-benchmark.v1",
             protocol = BenchmarkProtocol,
+            analysis_version = 2,
             generated_at_utc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
             elapsed_seconds = Math.Round(sw.Elapsed.TotalSeconds, 3),
             profile = new
@@ -224,6 +351,15 @@ internal static class Benchmark10MRunner
             total_hands_measured = handsPerCabinet * profile.Cabinets.Count,
             seeds_per_cabinet = seeds,
             all_pending_liabilities_zero = true,
+            scope = "Fast fixed-RNG CleanRoom benchmark using a uniform 52-card shuffle, advised holds and the fixed Lebanese paytable. Double-up applies the live win predicate, Ace/5S automatic wins, 5S no-lose protection, a threshold ceiling with simplified machine-close proxy and opening-board step caps; it does not simulate GameService payout scaling, progressive pool deck pressure or board bonuses, and it has no wallet. Wallet/ledger settlement is validated by the bounded live GameService sampler.",
+            liability_metric_definitions = new
+            {
+                peak_exposure = "Per-hand maximum unsettled award (credits owed before terminal settlement) from the DRAW win through every double-up, SWITCH and TAKE HALF step; 0 for a hand with no win. P95/P99 are exact nearest-rank percentiles over all hands of the strategy (zeros included).",
+                chain_length = "Number of double-up guesses resolved in one opened double-up chain. Mean = total guesses / opened chains (DoubleUpStarts).",
+                worst_machine_drawdown = "Maximum peak-to-trough decline of cumulative cabinet net (debits minus realized awards) for the strategy's hand sequence, with seeds concatenated in seed order.",
+                exact_probability = "At each guess, the remaining 52-card double-up deck excludes the dealer and every revealed/visited card. Counts are exact under the live IsWinningGuess predicate including challenger 5S, Ace auto-win, the equal-rank tie rule and Ace safety. Ties lose in live play and are counted separately. Modeled rates are pooled counts; observed rates are actual guess outcomes.",
+                award_separation = "base_paid_no_bonus + jackpot_bonus_paid = opening DRAW awards. take_half_paid = TAKE HALF credits banked during double-up. double_up_at_risk_net = terminal double-up cashouts minus opening awards, excluding banked TAKE HALF. total_paid = base + jackpot + take_half + double_up_at_risk_net. Wallet settlement is not modelled in this fast benchmark."
+            },
             cabinets = cabinetReports
         };
 
@@ -382,13 +518,18 @@ internal static class Benchmark10MRunner
 
             var grossWin = effectiveBase + kentBonus;
             var settled = grossWin;
+            decimal takeHalfBanked = 0m;
+            var handPeak = grossWin > 0m ? grossWin : 0m;
             if (grossWin > 0m)
             {
                 acc.Wins++;
                 // Match live MachineClosed rule: awards already at/above CloseThreshold settle directly.
                 if (grossWin < cab.CloseThreshold)
                 {
-                    settled = ResolveDoubleUp(strategy, grossWin, cab.CloseThreshold, rng, duDeck, acc);
+                    var outcome = ResolveDoubleUp(strategy, grossWin, cab.CloseThreshold, rng, duDeck, acc);
+                    settled = outcome.Settled;
+                    takeHalfBanked = outcome.TakeHalfBanked;
+                    if (outcome.PeakExposure > handPeak) handPeak = outcome.PeakExposure;
                 }
             }
 
@@ -398,14 +539,20 @@ internal static class Benchmark10MRunner
             acc.BasePaidNoBonus += basePayout;
             acc.BonusPaid += bonusPayout;
             acc.DoubleUpNetDelta += (settled - grossWin);
+            acc.TakeHalfPaid += takeHalfBanked;
+            acc.DoubleUpAtRiskNet += settled - grossWin - takeHalfBanked;
             acc.TotalPaid += settled;
             acc.PendingLiability += 0m; // Every hand settles atomically -> zero pending liability.
             acc.SumRtp += rtpSample;
             acc.SumRtpSq += rtpSample * rtpSample;
+            acc.ExposureHistogram[handPeak] = acc.ExposureHistogram.GetValueOrDefault(handPeak) + 1;
+            acc.SumPeakExposure += handPeak;
+            if (handPeak > acc.MaxPeakExposure) acc.MaxPeakExposure = handPeak;
+            acc.Drawdown.Add(totalRoundCost - settled);
         }
     }
 
-    private static decimal ResolveDoubleUp(
+    private static DoubleUpOutcome ResolveDoubleUp(
         BenchStrategy strategy,
         decimal openingAward,
         decimal closeThreshold,
@@ -414,7 +561,7 @@ internal static class Benchmark10MRunner
         StrategyAccumulator acc)
     {
         if (strategy is BenchStrategy.CollectOnly or BenchStrategy.AutoHold or BenchStrategy.ManualOverride)
-            return openingAward;
+            return new(openingAward, 0m, openingAward, 0);
 
         var maxSteps = strategy switch
         {
@@ -425,7 +572,7 @@ internal static class Benchmark10MRunner
             BenchStrategy.StrongestLegal => 2,
             _ => 0
         };
-        if (maxSteps == 0) return openingAward;
+        if (maxSteps == 0) return new(openingAward, 0m, openingAward, 0);
 
         // Draw up to 8 cards from fresh fixed 52-card shuffle for double-up steps + optional switch.
         Array.Copy(StandardDeck, duDeck, 52);
@@ -435,12 +582,17 @@ internal static class Benchmark10MRunner
             (duDeck[i], duDeck[j]) = (duDeck[j], duDeck[i]);
         }
 
+        var options = new Lucky5DoubleUpOptions(MaxCreditLimit: Decimal.ToInt32(closeThreshold));
+        var seen = new HashSet<CleanRoomCard>();
         acc.DoubleUpStarts++;
         var banked = 0m;
         var atRisk = openingAward;
+        var peak = openingAward;
         var cursor = 0;
         var dealer = duDeck[cursor++];
+        seen.Add(dealer);
         var noLose = false;
+        var chainLength = 0;
 
         for (var step = 0; step < maxSteps && atRisk > 0m; step++)
         {
@@ -456,6 +608,7 @@ internal static class Benchmark10MRunner
             if (strategy == BenchStrategy.StrongestLegal && !noLose && dealer.Rank is >= 7 and <= 9 && cursor < 6)
             {
                 dealer = duDeck[cursor++];
+                seen.Add(dealer);
                 if (dealer.Rank == 5 && dealer.Suit == 'S')
                 {
                     noLose = true;
@@ -463,19 +616,31 @@ internal static class Benchmark10MRunner
                 }
             }
 
-            var guessBig = dealer.Rank == 14 || dealer.Rank < 8;
+            if (atRisk > peak) peak = atRisk;
+            var guess = dealer.Rank == 14 || dealer.Rank < 8 ? BigSmallGuess.Big : BigSmallGuess.Small;
+            // Exact remaining-deck counts from the visible double-up cards before the challenger is revealed.
+            var distribution = Lucky5DoubleUpEngine.MeasureGuessProbabilities(dealer, seen, options);
             var challenger = duDeck[cursor++];
-            // Match Lucky5DoubleUpEngine.IsWinningGuess: Ace dealer, Ace challenger, or 5S challenger auto-wins 2x.
-            var win = dealer.Rank == 14
-                || challenger.Rank == 14
-                || (challenger.Rank == 5 && challenger.Suit == 'S')
-                || (guessBig ? challenger.Rank > dealer.Rank : challenger.Rank < dealer.Rank);
+            var classification = Lucky5DoubleUpEngine.ClassifyGuess(dealer, challenger, guess, options);
+            var win = classification == DoubleUpGuessOutcome.Win;
+            acc.ModeledGuesses++;
+            if (guess == BigSmallGuess.Big) acc.ChosenBig++;
+            else acc.ChosenSmall++;
+            acc.ModeledWinCards += distribution.WinCards(guess);
+            acc.ModeledLossCards += distribution.LossCards(guess);
+            acc.ModeledTieCards += distribution.TieCards;
+            acc.ModeledRemainingCards += distribution.RemainingCards;
+            acc.ModeledBigWinCards += distribution.BigWinCards;
+            acc.ModeledSmallWinCards += distribution.SmallWinCards;
+            seen.Add(challenger);
+            chainLength++;
 
             if (win)
             {
                 atRisk *= 2m;
                 acc.DoubleUpWins++;
                 dealer = challenger;
+                if (atRisk > peak) peak = atRisk;
                 if (banked + atRisk >= closeThreshold)
                 {
                     // MachineClose ceiling terminates double-up and settles award.
@@ -485,18 +650,24 @@ internal static class Benchmark10MRunner
             else if (noLose)
             {
                 // Protected safe-fail (armed via 5S SWITCH) settles the protected amount.
+                if (classification == DoubleUpGuessOutcome.Tie) acc.DoubleUpTies++;
+                else acc.DoubleUpStepLosses++;
                 banked += atRisk;
                 atRisk = 0m;
                 break;
             }
             else
             {
+                if (classification == DoubleUpGuessOutcome.Tie) acc.DoubleUpTies++;
+                else acc.DoubleUpStepLosses++;
                 atRisk = 0m;
                 break;
             }
         }
 
-        return banked + atRisk;
+        acc.SumChainLength += chainLength;
+        if (chainLength > acc.MaxChainLength) acc.MaxChainLength = chainLength;
+        return new(banked + atRisk, banked, peak, chainLength);
     }
 
     private static int ChooseStrongestMaskFast(CleanRoomCard[] hand, int advisedMask)
@@ -546,7 +717,31 @@ internal static class Benchmark10MRunner
         long DoubleUpWins,
         long TakeHalfCount,
         long JackpotHits,
-        long KentHits);
+        long KentHits,
+        long DoubleUpGuesses,
+        long DoubleUpTies,
+        long DoubleUpStepLosses,
+        int MaxChainLength,
+        double MeanChainLength,
+        decimal TakeHalfPaid,
+        decimal DoubleUpAtRiskNet,
+        decimal MeanPeakExposure,
+        decimal MaxPeakExposure,
+        decimal P95PeakExposure,
+        decimal P99PeakExposure,
+        decimal WorstMachineDrawdown,
+        double ModeledWinRate,
+        double ModeledTieRate,
+        double ModeledLossRate,
+        double ObservedWinRate,
+        double ObservedTieRate,
+        double ObservedLossRate,
+        double ModeledAvgRemainingCards,
+        double ModeledAvgBigWinCards,
+        double ModeledAvgSmallWinCards,
+        double ModeledAvgTieCards,
+        long ChosenBig,
+        long ChosenSmall);
 
     private static StrategyReportRow FormatStrategyRow(BenchStrategy strategy, StrategyAccumulator acc)
     {
@@ -556,6 +751,10 @@ internal static class Benchmark10MRunner
         var halfWidth = Z95 * Math.Sqrt(variance / n);
         var rtpWith = acc.TotalBet > 0m ? (double)(acc.TotalPaid / acc.TotalBet) : 0d;
         var rtpWithout = acc.TotalBet > 0m ? (double)(acc.BasePaidNoBonus / acc.TotalBet) : 0d;
+        var chainMean = acc.DoubleUpStarts > 0 ? (double)acc.SumChainLength / acc.DoubleUpStarts : 0d;
+        var meanPeak = acc.Hands > 0 ? acc.SumPeakExposure / acc.Hands : 0m;
+        var guesses = Math.Max(1L, acc.ModeledGuesses);
+        var remaining = Math.Max(1L, acc.ModeledRemainingCards);
         return new StrategyReportRow(
             Strategy: strategy.ToString(),
             Hands: acc.Hands,
@@ -571,7 +770,49 @@ internal static class Benchmark10MRunner
             DoubleUpWins: acc.DoubleUpWins,
             TakeHalfCount: acc.TakeHalfCount,
             JackpotHits: acc.JackpotHits,
-            KentHits: acc.KentHits);
+            KentHits: acc.KentHits,
+            DoubleUpGuesses: acc.ModeledGuesses,
+            DoubleUpTies: acc.DoubleUpTies,
+            DoubleUpStepLosses: acc.DoubleUpStepLosses,
+            MaxChainLength: acc.MaxChainLength,
+            MeanChainLength: Math.Round(chainMean, 6),
+            TakeHalfPaid: acc.TakeHalfPaid,
+            DoubleUpAtRiskNet: acc.DoubleUpAtRiskNet,
+            MeanPeakExposure: Math.Round(meanPeak, 6),
+            MaxPeakExposure: acc.MaxPeakExposure,
+            P95PeakExposure: Percentile(acc.ExposureHistogram, 0.95),
+            P99PeakExposure: Percentile(acc.ExposureHistogram, 0.99),
+            WorstMachineDrawdown: acc.Drawdown.MaxDrawdown,
+            ModeledWinRate: Math.Round((double)acc.ModeledWinCards / remaining, 8),
+            ModeledTieRate: Math.Round((double)acc.ModeledTieCards / remaining, 8),
+            ModeledLossRate: Math.Round((double)acc.ModeledLossCards / remaining, 8),
+            ObservedWinRate: Math.Round((double)acc.DoubleUpWins / guesses, 8),
+            ObservedTieRate: Math.Round((double)acc.DoubleUpTies / guesses, 8),
+            ObservedLossRate: Math.Round((double)acc.DoubleUpStepLosses / guesses, 8),
+            ModeledAvgRemainingCards: Math.Round((double)acc.ModeledRemainingCards / guesses, 6),
+            ModeledAvgBigWinCards: Math.Round((double)acc.ModeledBigWinCards / guesses, 6),
+            ModeledAvgSmallWinCards: Math.Round((double)acc.ModeledSmallWinCards / guesses, 6),
+            ModeledAvgTieCards: Math.Round((double)acc.ModeledTieCards / guesses, 6),
+            ChosenBig: acc.ChosenBig,
+            ChosenSmall: acc.ChosenSmall);
+    }
+
+    private static decimal Percentile(IReadOnlyDictionary<decimal, long> histogram, double percentile)
+    {
+        long total = 0;
+        foreach (var count in histogram.Values) total += count;
+        if (total <= 0) return 0m;
+        var rank = (long)Math.Ceiling(percentile * total);
+        if (rank < 1) rank = 1;
+        long cumulative = 0;
+        var value = 0m;
+        foreach (var entry in histogram.OrderBy(pair => pair.Key))
+        {
+            value = entry.Key;
+            cumulative += entry.Value;
+            if (cumulative >= rank) return value;
+        }
+        return value;
     }
 
     private static object FormatMaskRow(int mask, MaskAccumulator acc)

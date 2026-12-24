@@ -5,6 +5,7 @@ using Lucky5.Application.Dtos;
 using Lucky5.Application.Requests;
 using Lucky5.Domain.Entities;
 using Lucky5.Domain.Game.CleanRoom;
+using Microsoft.Extensions.Configuration;
 using Lucky5.Application.Interfaces;
 using Lucky5.Infrastructure.Data.Repositories;
 using Lucky5.Infrastructure.Persistence;
@@ -12,10 +13,18 @@ using PersistenceCoordinator = Lucky5.Infrastructure.Persistence.IPersistentStat
 using PersistenceStore = Lucky5.Infrastructure.Persistence.IPersistentStateStore;
 
 public sealed class AdminService(InMemoryDataStore store, PersistenceStore? persistentStateStore = null,
-    PersistenceCoordinator? persistentStateCoordinator = null, IDataStore? persistence = null, IGameService? game = null) : IAdminService
+    PersistenceCoordinator? persistentStateCoordinator = null, IDataStore? persistence = null, IGameService? game = null,
+    IConfiguration? configuration = null) : IAdminService
 {
     private readonly IDataStore accounts = persistence ?? new InMemoryDataStoreAdapter(store);
     private IGameService Gameplay => game ?? new GameService(accounts, new DefaultEntropyGenerator());
+    private int ObservedRtpMinimumSampleSize => configuration?.GetValue<int?>("Game:MinimumObservedRtpSampleSize")
+        ?? EngineConfig.Default.MinimumObservedRtpSampleSize;
+
+    internal static string ObservedRtpConfidenceStatus(int sampleSize, int minimumSampleSize)
+        => sampleSize <= 0 ? "no-sample"
+            : sampleSize < minimumSampleSize ? "insufficient-sample"
+            : "minimum-sample-met";
 
     public async Task<AdminDashboardDto> GetDashboardAsync(CancellationToken cancellationToken)
     {
@@ -32,6 +41,8 @@ public sealed class AdminService(InMemoryDataStore store, PersistenceStore? pers
         var now = DateTime.UtcNow;
         var totalCapitalIn = data.Sum(ledger => ledger.CapitalIn);
         var totalCapitalOut = data.Sum(ledger => ledger.CapitalOut);
+        var observedRtpSampleSize = data.Sum(ledger => ledger.RoundCount);
+        var observedRtpMinimumSampleSize = ObservedRtpMinimumSampleSize;
 
         return new AdminDashboardDto(
             UserCount: users.Count,
@@ -49,7 +60,11 @@ public sealed class AdminService(InMemoryDataStore store, PersistenceStore? pers
             RevokedCabinetDeviceCount: store.CabinetDevices.Values.Count(device => device.IsRevoked),
             TotalCapitalIn: totalCapitalIn,
             TotalCapitalOut: totalCapitalOut,
-            ObservedRtp: totalCapitalIn <= 0m ? 0m : decimal.Round(totalCapitalOut / totalCapitalIn, 4));
+            ObservedRtp: totalCapitalIn <= 0m ? 0m : decimal.Round(totalCapitalOut / totalCapitalIn, 4),
+            ObservedRtpSampleSize: observedRtpSampleSize,
+            ObservedRtpMinimumSampleSize: observedRtpMinimumSampleSize,
+            ObservedRtpConfidenceStatus: ObservedRtpConfidenceStatus(observedRtpSampleSize, observedRtpMinimumSampleSize),
+            ObservedRtpSufficientSample: observedRtpSampleSize > 0 && observedRtpSampleSize >= observedRtpMinimumSampleSize);
     }
 
     public Task<AdminUserDto> CreateUserAsync(Guid adminId, AdminCreateUserRequest req, CancellationToken ct)
@@ -450,10 +465,12 @@ public sealed class AdminService(InMemoryDataStore store, PersistenceStore? pers
             activeSessionCount);
     }
 
-    private static AdminMachineDto ToAdminMachineDto(Machine machine, MachineLedgerState ledger,
+    private AdminMachineDto ToAdminMachineDto(Machine machine, MachineLedgerState ledger,
         IEnumerable<MachineSessionState> allSessions, IEnumerable<GameRound> rounds, IReadOnlyDictionary<Guid, string> usernames)
     {
         var cfg = EngineConfig.Default;
+        var observedRtpSampleSize = ledger?.RoundCount ?? 0;
+        var observedRtpMinimumSampleSize = ObservedRtpMinimumSampleSize;
         var sessions = allSessions
             .Where(s => s.MachineId == machine.Id)
             .OrderByDescending(s => s.LastUpdatedUtc)
@@ -496,7 +513,10 @@ public sealed class AdminService(InMemoryDataStore store, PersistenceStore? pers
             ledger?.JackpotStraightFlush ?? cfg.JackpotStraightFlushStart,
             activeRounds,
             activePlayers,
-            sessions);
+            sessions,
+            observedRtpMinimumSampleSize,
+            ObservedRtpConfidenceStatus(observedRtpSampleSize, observedRtpMinimumSampleSize),
+            observedRtpSampleSize > 0 && observedRtpSampleSize >= observedRtpMinimumSampleSize);
     }
 
     private static bool IsRoundRecoverable(GameRound round)

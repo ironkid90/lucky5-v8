@@ -2377,6 +2377,13 @@ body {
     text-shadow: 0 0 8px rgba(255,255,255,0.28);
 }
 
+#db-stat-rtp.is-insufficient {
+    color: #ffcc66;
+    font-size: 8px;
+    line-height: 1.45;
+    text-shadow: none;
+}
+
 .admin-body .wallet-history-list {
     border: 1px solid rgba(255,215,0,0.16);
     border-radius: 10px;

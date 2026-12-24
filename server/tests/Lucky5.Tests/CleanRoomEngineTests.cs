@@ -473,6 +473,80 @@ public static class CleanRoomEngineTests
 		Assert(failures, "Royal Flush should meet WildWitch progressive condition", wildWitch.MeetsVariantSpecificProgressiveCondition(wildWitchHand, "{}"));
 		Assert(failures, "Four Aces + Joker (FourOfAKind) should meet 4K-A condition", wildWitch.MeetsVariantSpecificProgressiveCondition([new CleanRoomCard(14, 'H'), new CleanRoomCard(14, 'D'), new CleanRoomCard(14, 'C'), new CleanRoomCard(13, 'S'), new CleanRoomCard(15, 'J')], "{}"));
 
+		// Remaining-deck double-up probability and tie accounting (domain helper used by samplers).
+		var eightOfHearts = new CleanRoomCard(8, 'H');
+		var probabilityFromEight = Lucky5DoubleUpEngine.MeasureGuessProbabilities(eightOfHearts);
+		Assert(failures, "Opening 8H double-up model should exclude only the dealer", probabilityFromEight.RemainingCards == 51);
+		Assert(failures, "Opening 8H Big win count should be 25 (Aces, 5S, 9-K)", probabilityFromEight.BigWinCards == 25);
+		Assert(failures, "Opening 8H Small win count should be 28 (Aces, 2-7 including 5S)", probabilityFromEight.SmallWinCards == 28);
+		Assert(failures, "Opening 8H should have 3 tie cards (the other eights)", probabilityFromEight.TieCards == 3);
+		Assert(failures, "Opening 8H Big branch losses should be 23 small-only cards", probabilityFromEight.LossCards(BigSmallGuess.Big) == 23);
+		Assert(failures, "Opening 8H Small branch losses should be 20 non-Ace big-only cards", probabilityFromEight.LossCards(BigSmallGuess.Small) == 20);
+		Assert(failures, "Opening 8H Big and Small win counts should include the five automatic-win cards in both branches", probabilityFromEight.BigWinCards + probabilityFromEight.SmallWinCards == probabilityFromEight.RemainingCards - probabilityFromEight.TieCards + 5);
+		Assert(failures, "Opening 8H Big probability should be 25/51", Math.Abs(probabilityFromEight.WinProbability(BigSmallGuess.Big) - 25d / 51d) < 1e-12);
+		Assert(failures, "Opening 8H tie probability should be 3/51", Math.Abs(probabilityFromEight.TieProbability - 3d / 51d) < 1e-12);
+
+		var seenCards = FiveCardDrawEngine.ParseCards(["5S", "9H"]);
+		var probabilityWithSeen = Lucky5DoubleUpEngine.MeasureGuessProbabilities(new CleanRoomCard(9, 'H'), seenCards);
+		Assert(failures, "Seen cards should be removed from the remaining deck", probabilityWithSeen.RemainingCards == 50);
+		Assert(failures, "9H with 5S seen should have 20 Big wins", probabilityWithSeen.BigWinCards == 20);
+		Assert(failures, "9H with 5S seen should have 31 Small wins", probabilityWithSeen.SmallWinCards == 31);
+		Assert(failures, "9H with 5S seen should keep three tie cards", probabilityWithSeen.TieCards == 3);
+		Assert(failures, "Seen cards should be excluded even when the dealer is omitted from the list", Lucky5DoubleUpEngine.MeasureGuessProbabilities(new CleanRoomCard(9, 'H'), FiveCardDrawEngine.ParseCards(["9H", "5S"])) is { RemainingCards: 50, BigWinCards: 20, SmallWinCards: 31, TieCards: 3 });
+
+		var aceDealer = Lucky5DoubleUpEngine.MeasureGuessProbabilities(new CleanRoomCard(14, 'H'));
+		Assert(failures, "Ace dealer should auto-win every remaining card in both branches", aceDealer is { RemainingCards: 51, BigWinCards: 51, SmallWinCards: 51, TieCards: 0 });
+		var safeAceOff = Lucky5DoubleUpEngine.MeasureGuessProbabilities(
+			new CleanRoomCard(14, 'H'),
+			options: new Lucky5DoubleUpOptions(AceCountsHiOrLo: false));
+		Assert(failures, "Without Ace safety only 5S auto-wins for an Ace dealer", safeAceOff is { RemainingCards: 51, BigWinCards: 1, SmallWinCards: 48, TieCards: 3 });
+		var aceOff = Lucky5DoubleUpEngine.MeasureGuessProbabilities(
+			eightOfHearts,
+			options: new Lucky5DoubleUpOptions(AceCountsHiOrLo: false));
+		Assert(failures, "Without Ace safety Aces are ordinary high cards and only 5S auto-wins", aceOff is { RemainingCards: 51, BigWinCards: 25, SmallWinCards: 24, TieCards: 3 });
+
+		Assert(failures, "ClassifyGuess should mark equal ranks as a losing tie", Lucky5DoubleUpEngine.ClassifyGuess(eightOfHearts, new CleanRoomCard(8, 'C'), BigSmallGuess.Big) == DoubleUpGuessOutcome.Tie);
+		Assert(failures, "ClassifyGuess should mark strict high challenger as a Big win", Lucky5DoubleUpEngine.ClassifyGuess(eightOfHearts, new CleanRoomCard(9, 'C'), BigSmallGuess.Big) == DoubleUpGuessOutcome.Win);
+		Assert(failures, "ClassifyGuess should mark a wrong high branch as a loss", Lucky5DoubleUpEngine.ClassifyGuess(eightOfHearts, new CleanRoomCard(9, 'C'), BigSmallGuess.Small) == DoubleUpGuessOutcome.Lose);
+		Assert(failures, "ClassifyGuess should keep challenger 5S as an automatic win", Lucky5DoubleUpEngine.ClassifyGuess(eightOfHearts, new CleanRoomCard(5, 'S'), BigSmallGuess.Small) == DoubleUpGuessOutcome.Win);
+		Assert(failures, "ClassifyGuess should keep Ace challenger as an automatic win", Lucky5DoubleUpEngine.ClassifyGuess(eightOfHearts, new CleanRoomCard(14, 'S'), BigSmallGuess.Small) == DoubleUpGuessOutcome.Win);
+
+		// Modified remaining-deck multiset (as produced by a production pressure deck): duplicates must count.
+		var pressureRemaining = FiveCardDrawEngine.ParseCards(["8C", "8D", "8S", "7C", "7C", "9C", "AS", "5S"]);
+		var pressureProbability = Lucky5DoubleUpEngine.MeasureRemainingDeckProbabilities(eightOfHearts, pressureRemaining);
+		Assert(failures, "Remaining-deck multiset should keep duplicate cards and count all eight challengers", pressureProbability.RemainingCards == 8);
+		Assert(failures, "Remaining-deck multiset should count duplicate dealer-rank cards as ties", pressureProbability.TieCards == 3);
+		Assert(failures, "Remaining-deck multiset should count Big wins including duplicate auto-win cards once each", pressureProbability.BigWinCards == 3);
+		Assert(failures, "Remaining-deck multiset should count Small wins including both duplicated sevens and auto-wins", pressureProbability.SmallWinCards == 4);
+		Assert(failures, "Remaining-deck multiset loss counts must complete the partition", pressureProbability.LossCards(BigSmallGuess.Big) == 2 && pressureProbability.LossCards(BigSmallGuess.Small) == 1);
+		Assert(failures, "Standard-deck helper should equal the explicit standard remaining deck", Lucky5DoubleUpEngine.MeasureGuessProbabilities(eightOfHearts) == Lucky5DoubleUpEngine.MeasureRemainingDeckProbabilities(eightOfHearts, FiveCardDrawEngine.BuildStandardDeck().Where(card => !card.Equals(eightOfHearts))));
+
+		// Brute-force the live resolver over every possible remaining challenger to the exact counts.
+		var standardDeck = FiveCardDrawEngine.BuildStandardDeck();
+		var empiricalBigWins = 0;
+		var empiricalSmallWins = 0;
+		var empiricalTies = 0;
+		foreach (var challenger in standardDeck.Where(card => !card.Equals(eightOfHearts)))
+		{
+			var bigSession = Lucky5DoubleUpEngine.CreateSessionFromDeck(seed, [eightOfHearts, challenger], openingAmount: 10);
+			var smallSession = Lucky5DoubleUpEngine.CreateSessionFromDeck(seed, [eightOfHearts, challenger], openingAmount: 10);
+			var bigResult = Lucky5DoubleUpEngine.ResolveGuess(bigSession, BigSmallGuess.Big);
+			var smallResult = Lucky5DoubleUpEngine.ResolveGuess(smallSession, BigSmallGuess.Small);
+			var bigWin = bigResult.Outcome == Lucky5DoubleUpOutcome.Win;
+			var smallWin = smallResult.Outcome == Lucky5DoubleUpOutcome.Win;
+			if (bigWin) empiricalBigWins++;
+			if (smallWin) empiricalSmallWins++;
+			if (!bigWin && !smallWin) empiricalTies++;
+			var expected = Lucky5DoubleUpEngine.ClassifyGuess(eightOfHearts, challenger, BigSmallGuess.Big);
+			Assert(failures, $"Resolver Big outcome for {challenger.Code} should match ClassifyGuess", bigWin == (expected == DoubleUpGuessOutcome.Win));
+			var expectedSmall = Lucky5DoubleUpEngine.ClassifyGuess(eightOfHearts, challenger, BigSmallGuess.Small);
+			Assert(failures, $"Resolver Small outcome for {challenger.Code} should match ClassifyGuess", smallWin == (expectedSmall == DoubleUpGuessOutcome.Win));
+			Assert(failures, $"Resolver tie flag for {challenger.Code} should match equal ranks", (expected == DoubleUpGuessOutcome.Tie) == (challenger.Rank == eightOfHearts.Rank));
+		}
+		Assert(failures, "Brute-force live resolver Big count should equal exact model", empiricalBigWins == probabilityFromEight.BigWinCards);
+		Assert(failures, "Brute-force live resolver Small count should equal exact model", empiricalSmallWins == probabilityFromEight.SmallWinCards);
+		Assert(failures, "Brute-force live resolver tie count should equal exact model", empiricalTies == probabilityFromEight.TieCards);
+
 		return Task.CompletedTask;
 	}
 

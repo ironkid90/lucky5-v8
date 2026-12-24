@@ -8,7 +8,11 @@ internal enum RtpStrategy
     AceSplit,
     Aggressive,
     AggressiveSplit,
-    Visible
+    Visible,
+    AutoHold,
+    ManualOverride,
+    OrdinaryDoubleUp,
+    TakeHalfEveryEligible
 }
 
 internal readonly record struct VisibleBoard(
@@ -25,13 +29,21 @@ internal sealed class ServiceRtpPolicy(RtpStrategy strategy, ulong seed)
 
     public bool OpensBoard(int hand) => strategy switch
     {
-        RtpStrategy.Collect => false,
+        RtpStrategy.Collect or RtpStrategy.AutoHold or RtpStrategy.ManualOverride => false,
         RtpStrategy.Mixed => Stream("mixed-50-50", hand).NextInt(2) == 1,
         _ => true
     };
 
     public int[] ChooseHolds(CleanRoomCard[] visible, int[] advice, int stake, int hand)
     {
+        if (strategy == RtpStrategy.ManualOverride)
+        {
+            // Deterministic manual override: flip hold slot 0 and keep the rest of the advice.
+            return advice.Contains(0)
+                ? advice.Where(index => index != 0).ToArray()
+                : advice.Append(0).Order().ToArray();
+        }
+
         if (strategy != RtpStrategy.Visible) return advice;
 
         // All candidates use the same hypothetical replacements. Advice wins ties.
@@ -68,12 +80,18 @@ internal sealed class ServiceRtpPolicy(RtpStrategy strategy, ulong seed)
             RtpStrategy.Mixed when board.Step == 0 => new(direction, Split: board.SplitAvailable),
             RtpStrategy.Ace or RtpStrategy.AceSplit when board.Step == 0 && board.Dealer.Rank == 14
                 => new(direction, Split: strategy == RtpStrategy.AceSplit && board.SplitAvailable),
+            RtpStrategy.OrdinaryDoubleUp when board.Step == 0 => new(direction),
+            RtpStrategy.TakeHalfEveryEligible when board.Step < TakeHalfGuesses
+                => new(direction, Split: board.SplitAvailable),
             RtpStrategy.Aggressive or RtpStrategy.AggressiveSplit when board.Step < OpeningBoardGuesses
                 => new(direction, Split: strategy == RtpStrategy.AggressiveSplit && board.SplitAvailable),
             RtpStrategy.Visible when board.Step < OpeningBoardGuesses => ChooseVisibleMove(board, switchedAtStep),
             _ => default
         };
     }
+
+    // Matches the fast benchmark's TakeHalfEachEligible step cap so the two paths stay comparable.
+    public const int TakeHalfGuesses = 3;
 
     private static RtpMove ChooseVisibleMove(VisibleBoard board, bool switchedAtStep)
     {

@@ -5208,7 +5208,19 @@ async function adminBulkAssignAgent() {
                 document.getElementById('db-stat-wallets').textContent = formatNum(dashboard.totalWalletBalance || 0);
                 document.getElementById('db-stat-active-sessions').textContent = dashboard.activeMachineSessions;
                 document.getElementById('db-stat-open-machines').textContent = `${dashboard.openMachineCount} / ${dashboard.machineCount}`;
-                document.getElementById('db-stat-rtp').textContent = ((dashboard.observedRtp || 0) * 100).toFixed(1) + '%';
+                const rtp = window.CabinetAdminVNext?.observedRtpPresentation?.({
+                    observedRtp: dashboard.observedRtp,
+                    sampleSize: dashboard.observedRtpSampleSize,
+                    minimumSampleSize: dashboard.observedRtpMinimumSampleSize,
+                    confidenceStatus: dashboard.observedRtpConfidenceStatus
+                }) || { value: '--', detail: '', sufficient: false };
+                const rtpEl = document.getElementById('db-stat-rtp');
+                if (rtpEl) {
+                    rtpEl.textContent = rtp.value;
+                    rtpEl.classList.toggle('is-insufficient', !rtp.sufficient);
+                }
+                const rtpMetaEl = document.getElementById('db-stat-rtp-meta');
+                if (rtpMetaEl) rtpMetaEl.textContent = rtp.detail;
                 document.getElementById('db-stat-c-in').textContent = formatNum(dashboard.totalCapitalIn || 0);
                 document.getElementById('db-stat-c-out').textContent = formatNum(dashboard.totalCapitalOut || 0);
                 document.getElementById('db-stat-credits-today').textContent = '--';
@@ -5405,13 +5417,20 @@ async function loadAdminMachines() {
             row.className = 'wallet-history-row admin-data-row';
             const obsRtp = (Number(machine.observedRtp || 0) * 100).toFixed(2);
             const tgtRtp = (Number(machine.targetRtp || 0) * 100).toFixed(2);
+            const rtp = window.CabinetAdminVNext?.observedRtpPresentation?.({
+                observedRtp: machine.observedRtp,
+                sampleSize: machine.roundCount,
+                minimumSampleSize: machine.observedRtpMinimumSampleSize,
+                confidenceStatus: machine.observedRtpConfidenceStatus
+            });
             const sessionsHtml = (machine.sessions || []).map(s =>
                 `<div class="wallet-history-date">\u25B6 ${escapeHtml(s.username || 'unknown').toUpperCase()} \u2022 ${formatNum(s.machineCredits)} CR \u2022 IN ${formatNum(s.totalCashIn)}${s.isMachineClosed ? ' \u2022 CLOSED' : ''}</div>`
             ).join('');
             row.innerHTML = `
                 <div class="wallet-history-info">
                     <div class="wallet-history-type">#${machine.machineId} ${escapeHtml(machine.name || 'MACHINE')}</div>
-                    <div class="wallet-history-date">RTP ${obsRtp}% / TGT ${tgtRtp}% / ${escapeHtml(machine.phase || 'N/A')}</div>
+                    <div class="wallet-history-date">${rtp ? escapeHtml(rtp.value) : `RTP ${obsRtp}%`} / TGT ${tgtRtp}% / ${escapeHtml(machine.phase || 'N/A')}</div>
+                    ${rtp ? `<div class="wallet-history-date">${escapeHtml(rtp.detail)}</div>` : `<div class="wallet-history-date">SAMPLE ${formatNum(machine.roundCount || 0)} ROUNDS</div>`}
                     <div class="wallet-history-date">NET ${formatNum(machine.netSinceLastClose || 0)}</div>
                     <div class="wallet-history-date">5\u2660 DROUGHT ${machine.roundsSinceLucky5Hit || 0} \u2022 LIVE ${machine.activeRounds || 0}</div>
                     <div class="wallet-history-date">FH ${formatNum(machine.jackpotFullHouse || 0)} (${RANK_NAMES[machine.jackpotFullHouseRank] || 'A'})</div>

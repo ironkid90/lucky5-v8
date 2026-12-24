@@ -30,6 +30,45 @@ For double-up, `visible` counts Big and Small wins in a standard deck after excl
 
 The engine's card-only win helper is private. The measurable policy keeps its frozen predicate and validates all 5,304 ordered distinct-card and direction cases against the public CleanRoom resolver using synthetic two-card boards and the service's Ace setting. It already shares the public CleanRoom evaluator and nominal paytable for holds. Against an opening 8♥ with no other card seen, the model gives Big 25/51 and Small 28/51. In a synthetic board with that dealer and a fixed 9♥ challenger, the engine resolves Big as a win and Small as a loss. With a fixed 7♥ challenger those outcomes reverse. The policy uses the first calculation at decision time. The real service builds its own deck and can weight or rule out cards differently. The model also omits bonus and protection value, later boards, and the effects of choices on future rounds. The probability estimates are inputs to a fixed policy and have no calibration guarantee.
 
+### Phase A exploratory strategies (additive)
+
+The frozen default selection is still the seven strategies above, and `--strategies` accepts the old names unchanged. Four additional names are available for Phase A exploratory runs and never become part of the frozen default:
+
+| CLI name | Fixed behavior |
+| --- | --- |
+| `auto-hold` | Use the service's advised holds and collect immediately after a win. |
+| `manual-override` | Flip hold slot 0 against the advice (remove it when advised, add it otherwise) and collect immediately after a win. |
+| `ordinary-double-up` | Use advised holds; after a win open double-up and make exactly one rank-rule guess (no switch, no split), then collect. |
+| `take-half` | Use advised holds; after a win make at most three rank-rule guesses and TAKE HALF before every guessed step that offers it (the same three-step cap as `TakeHalfEachEligible` in the fixed-RNG benchmark). |
+
+`aggressive` is the existing aggressive double-up strategy (up to four guesses, no split). Selecting any of the new names makes `samplingPlan` exploratory, which is intentional: the frozen pilot/holdout plans are unchanged.
+
+## Exact remaining-deck double-up probability
+
+`Lucky5DoubleUpEngine.MeasureGuessProbabilities(dealer, visibleCards, options)` returns exact integer counts for the remaining 52-card deck after removing the dealer and every visible/revealed card passed in: `RemainingCards`, `BigWinCards`, `SmallWinCards` and `TieCards`. A challenger that wins both ways (5♠, or an Ace under the Ace safety rule) contributes to both win counts and never to ties. Equal ranks without an automatic win are ties; the live `ResolveGuess` path treats them as losses, and `ClassifyGuess` classifies a guess as `Win`, `Tie` or `Lose` with that same distinction. Effective win counts for the selected Big or Small branch are `WinCards(guess)`; `LossCards(guess)` is `RemainingCards - WinCards(guess) - TieCards`.
+
+`Lucky5DoubleUpEngine.MeasureRemainingDeckProbabilities(dealer, remainingCards, options)` applies the same predicate to an explicit multiset of remaining unseen cards and preserves duplicates. The sampler records standard-deck counts at every guess from the cards already visible at that point (dealer, previous challengers, switched dealers) and never inspects unrevealed deck cards. It also records, in the extended service report, exact counts for the actual engine session deck's remaining multiset: the production `MachinePolicy.BuildDoubleUpPlayDeck` pressure/recovery paths can remove Aces or 5♠ and duplicate middle ranks before shuffling, so the standard 52-card remaining deck is not always the actual conditional distribution. The session-deck count is taken from the remaining multiset of `round.DoubleUpSession.Deck` after removing one copy of each revealed card; deck order is never read. `CleanRoomEngineTests` checks both helpers against a brute-force enumeration of all remaining challengers through the public `ResolveGuess` API, including ties, 5♠, Ace auto-win, the Ace-safety-off option and a duplicated-rank pressure-deck multiset.
+
+## Extended liability and settlement mode (additive)
+
+`--extended` and `--parallel WORKERS` are optional flags for Phase A evidence. Without them the default sampler writes the same `histories.csv`, `intervals.csv` and `manifest.json` schema and row order as before. With them:
+
+- `liability.csv` adds one row per history with exact exposure percentiles, chain lengths, pending awards, worst machine drawdown, award separation, wallet/ledger posting counts and per-guess probability/tie counts.
+- `extended-report.json` aggregates rows per cabinet and strategy with the same definitions plus exact modeled/observed win, tie and loss rates.
+- `manifest.json` gains the extended markers (`extended`, `liabilityProtocol`, `liabilityAnalysisVersion`, `liabilityCsvFile`, `liabilityReportFile`, `parallelWorkers`).
+- `--parallel` runs independent histories (each with its own in-memory store and seeds) concurrently and writes rows in the original cabinet/strategy/history order. It never shares mutable state between histories.
+
+Metric definitions:
+
+- **Peak exposure (per hand).** The largest unsettled award (credits owed before terminal settlement) observed from the DRAW win through every double-up, SWITCH and TAKE HALF step. A hand with no win has peak 0. P95/P99 are exact nearest-rank percentiles over all sampled hands, including zeros. Pending awards at the end of every history must be zero.
+- **Chain length.** Number of double-up guesses resolved in one opened double-up chain. Mean chain length is total guesses divided by opened chains (`BoardStarts`); the maximum is over all histories.
+- **Worst machine drawdown.** The largest peak-to-trough decline of cumulative cabinet net (debits minus realized awards) inside one history, measured from reconciled postings. The case reports the largest value over its independent histories.
+- **Award separation in the live service.** `base_draw_awards + jackpot_draw_awards = opening DRAW awards`. `jackpot_draw_awards` are DRAW awards whose `DrawResultDto.JackpotWon` was positive; the DTO does not split a replaced award into nominal base and premium, so the full flagged award is reported under jackpots. `take_half_awards` is the sum of TAKE HALF credits banked during chains. `double_up_net = take_half_awards + terminal double-up cashouts - opening DRAW awards on hands that opened a double-up board`. Therefore `total_paid = base_draw_awards + jackpot_draw_awards + double_up_net`, and also `total_paid = take_half_awards + direct cashouts + double-up cashouts`; every history asserts this identity.
+- **Wallet/ledger settlement.** Every history starts with a 1,000,000,000 synthetic wallet, funds the cabinet only through `CashInAsync`, and requires each actual `WalletLedger` entry, round `SettledAmount`/`OutstandingAward`, session meter and closing balance to reconcile. The report verifies `closing_wallet + closing_machine = histories × opening_wallet - debits + paid` and `pending == 0`.
+- **Exact probability accounting.** `modeled_*` counts/rates pool the per-guess standard-deck counts from `MeasureGuessProbabilities` for the selected branch; `session_deck_*` counts/rates pool the exact remaining multiset of the actual engine session deck (`MeasureRemainingDeckProbabilities`), and `modified_session_deck_guesses` counts guesses whose remaining session deck differs from the standard remaining deck. `observed_*` rates are actual guess outcomes classified with `ClassifyGuess`. Ties are both reported separately and included in the live loss rate. Because production deck pressure adds duplicate middle ranks and removes auto-win cards, observe `session_deck_*` (not only the standard-deck model) against live outcomes.
+
+The live service sampler remains the authoritative reconciliation path, but it is orders of magnitude slower than the fixed-RNG benchmark (250 hands per history plus normal GameService state transitions and ledger writes). A 30M-hand-per-cabinet full-service run is therefore not practical; the Phase A report uses the signed 30M-hand-per-cabinet fixed-RNG benchmark for large-sample strategy/hold-mask coverage and a bounded multi-history live `GameService` validation for ledger/wallet settlement and production-path probability accounting. The service validation is exploratory and not a 30M/cabinet service measurement.
+
 ## Seeds, output and inference
 
 - The two predeclared seed roots are `DeterministicSeed.FromString("Lucky5 service RTP v1 pilot")` and `DeterministicSeed.FromString("Lucky5 service RTP v1 holdout")`. Histories are numbered from 1. For each cabinet and history derive `service:<cabinet>` and `policy:<cabinet>` streams. The service consumes one seed per DEAL. The policy stream derives separate per-hand purposes for coin flips and hypothetical draws. Strategies share the same initial seeds within a cabinet and never share a mutable store. Different strategies can change the service's future state and therefore its responses even with matched seeds.
@@ -48,6 +87,12 @@ dotnet run --no-build -c Release --project server/src/Lucky5.Simulation -- --mea
 dotnet run --no-build -c Release --project server/src/Lucky5.Simulation -- --measure-service-rtp --phase pilot --out artifacts/rtp-pilot
 dotnet run --no-build -c Release --project server/src/Lucky5.Simulation -- --measure-service-rtp --phase holdout --histories 50 --hands 500 --out artifacts/rtp-holdout
 dotnet run --no-build -c Release --project server/src/Lucky5.Simulation -- --measure-service-rtp --phase pilot --cabinet-profile historical-40m --out artifacts/rtp-historical-40m
+
+# Phase A extended live-service validation (bounded; writes liability.csv and extended-report.json)
+dotnet run --no-build -c Release --project server/src/Lucky5.Simulation -- --measure-service-rtp --phase holdout --histories 50 --hands 500 --extended --parallel 8 --strategies collect,mixed,ace,ace-split,aggressive,aggressive-split,visible,auto-hold,manual-override,ordinary-double-up,take-half --out artifacts/rtp-service-validation-30m
+
+# Fixed-RNG signed benchmark, 30M hands per cabinet across 8 independent seeds
+dotnet run --no-build -c Release --project server/src/Lucky5.Simulation -- --benchmark-10m --hands-per-cabinet 30000000 --seeds 8 --out artifacts/rtp-benchmark-30m-v3
 ```
 
 Use a fresh output directory. The deterministic fixture cases run separately from both seed sets and never enter their event counts or estimates. The normal Release, Chromium and PostgreSQL/Redis gates verify the playable and durable service paths separately from sampler throughput.

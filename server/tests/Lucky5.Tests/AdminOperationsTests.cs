@@ -53,6 +53,31 @@ public class AdminOperationsTests
     }
 
     [Fact]
+    public async Task AdminDashboardExposesObservedRtpSampleSizeAndConfidenceStatus()
+    {
+        var store = new InMemoryDataStore();
+        var adapter = new InMemoryDataStoreAdapter(store);
+        var admin = new AdminService(store, persistence: adapter);
+        var ledger = store.MachineLedgers[1];
+        ledger.CapitalIn = 15_000m;
+        ledger.CapitalOut = 31_200m;
+        ledger.RoundCount = 3;
+
+        var dashboard = await admin.GetDashboardAsync(CancellationToken.None);
+
+        Assert.Equal(2.08m, dashboard.ObservedRtp);
+        Assert.Equal(3, dashboard.ObservedRtpSampleSize);
+        Assert.True(dashboard.ObservedRtpMinimumSampleSize > 3);
+        Assert.False(dashboard.ObservedRtpSufficientSample);
+        Assert.Equal("insufficient-sample", dashboard.ObservedRtpConfidenceStatus);
+
+        ledger.RoundCount = dashboard.ObservedRtpMinimumSampleSize;
+        dashboard = await admin.GetDashboardAsync(CancellationToken.None);
+        Assert.True(dashboard.ObservedRtpSufficientSample);
+        Assert.Equal("minimum-sample-met", dashboard.ObservedRtpConfidenceStatus);
+    }
+
+    [Fact]
     public async Task MachineOverviewReportsConfigVersionDeployedShaConnectionsAndLiabilities()
     {
         var store = new InMemoryDataStore();
