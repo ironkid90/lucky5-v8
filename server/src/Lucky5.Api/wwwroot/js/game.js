@@ -2886,7 +2886,13 @@ async function doDeal() {
 
                     proceedToDoubleUp();
                 } else {
-                    showMessage(HAND_DISPLAY[handName] || 'NO WIN', 'lose');
+                    const lossExplanation = window.CabinetFeel?.explainSettledDraw
+                        ? window.CabinetFeel.explainSettledDraw(cards, handName, 0)
+                        : null;
+                    showMessage(lossExplanation?.headline || HAND_DISPLAY[handName] || 'NO WIN', 'lose');
+                    if (lossExplanation?.audioEvent && window.CabinetAudio) {
+                        window.CabinetAudio.queue(lossExplanation.audioEvent, { priority: 'low' });
+                    }
                     resetDoubleUpAwardState();
                     holdIndexes.clear();
                     advisedHolds = [];
@@ -3197,6 +3203,7 @@ async function doDoubleUp(guess) {
     // Stop the cosmetic reel on the same input tick. Only the committed
     // response can reveal the challenger.
     stopShuffle();
+    if (window.CabinetAudio) window.CabinetAudio.queue('anticipation', { priority: 'low' });
 
     const myToken = {};
     duCallToken = myToken;
@@ -3339,7 +3346,10 @@ async function doDoubleUp(guess) {
                 winAmount = 0;
                 syncMachineCreditsFromResponse(result);
                 resetDoubleUpAwardState();
-                showMessage('YOU LOSE!', 'lose');
+                const duLossInfo = window.CabinetFeel?.explainDoubleUpResult
+                    ? window.CabinetFeel.explainDoubleUpResult(duDealerCard, result.challengerCard, guess, 'Lose', 0)
+                    : null;
+                showMessage(duLossInfo?.headline || 'YOU LOSE!', 'lose');
                 stopShuffle();
                 hideDuInfo();
                 duSessionStarted = false;

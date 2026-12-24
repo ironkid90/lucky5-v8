@@ -172,7 +172,8 @@ for (const scenario of [
 
         test('plays through the real API', async ({ page }) => {
             test.skip(scenario.deterministicWin && process.env.LUCKY5_BROWSER_FIXTURE !== '1', 'Requires the isolated entropy fixture');
-            if (scenario.deterministicWin) test.slow();
+            test.slow();
+            await page.route(/fonts\.google|fonts\.gstatic/i, route => route.abort());
             const pageErrors = [];
             page.on('pageerror', error => pageErrors.push(error.message));
             let missRealtimeUpdates = false;
@@ -280,6 +281,7 @@ for (const scenario of [
             if (checkCardInput) await exerciseCardHolds(page, fixture, dealt, touch, holdRequests);
             if (checkCardInput && remainder > 0) {
                 const spectator = await page.context().browser().newPage({ baseURL: page.url(), ...touchProfile });
+                await spectator.route(/fonts\.google|fonts\.gstatic/i, route => route.abort());
                 spectator.on('pageerror', error => pageErrors.push(error.message));
                 try {
                     const watch = cabinetFixture(spectator, scenario.machine);
