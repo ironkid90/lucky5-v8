@@ -2354,6 +2354,287 @@ test.describe('Milestone 2 card graphics, caching and deal performance', () => {
     });
 });
 
+test.describe('Milestone 6 admin, role separation, round inspector, QA actions and agent tools', () => {
+    test.skip(process.env.LUCKY5_BROWSER_FIXTURE !== '1', 'Requires the isolated Milestone 6 admin browser fixture');
+    test.use({ baseURL: 'http://127.0.0.1:5085' });
+
+    test('supports admin overview, recorded-fact replay, confirmed QA actions, redacted audit export, auditor read-only enforcement, and agent registry controls', async ({ browser }) => {
+        test.setTimeout(150000);
+        const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+        await context.route(/fonts\.google|fonts\.gstatic/i, route => route.abort());
+        const page = await context.newPage();
+        const errors = [];
+        page.on('pageerror', error => errors.push(error.message));
+        let auditorContext;
+
+        try {
+            const fx = cabinetFixture(page, 1, 10000);
+            await fx.signIn('admin', 'admin123');
+            await fx.openMachine(1);
+            await fx.fundMachine(1, 10000);
+            await page.locator('#btn-bet').click();
+            await expect(page.locator('#btn-deal')).toBeEnabled({ timeout: 15000 });
+            await page.locator('#btn-deal').click();
+            await expect(page.locator('#btn-deal')).toBeEnabled({ timeout: 15000 });
+            await page.locator('#btn-deal').click();
+            await expect.poll(async () => page.evaluate(() => {
+                const bet = document.getElementById('btn-bet');
+                const take = document.getElementById('btn-take-score');
+                return Boolean((bet && !bet.disabled) || (take && !take.disabled));
+            }), { timeout: 20000 }).toBe(true);
+            if (await page.locator('#btn-take-score').isEnabled()) {
+                const takeDone = fx.commandResponse('take_score');
+                await page.locator('#btn-take-score').click();
+                await takeDone;
+            }
+            await expect(page.locator('#btn-bet')).toBeEnabled({ timeout: 15000 });
+
+            const roundId = await page.evaluate(async () => {
+                const rows = await apiCall('GET', '/api/Admin/rounds?machineId=1&take=5');
+                return rows[0]?.roundId || null;
+            });
+            expect(roundId).toMatch(/^[0-9a-f-]{36}$/i);
+
+            await page.evaluate(() => showAdmin());
+            await expect(page.locator('#admin-screen.active')).toBeVisible({ timeout: 15000 });
+            await expect(page.locator('#admin-role-banner')).toContainText('ADMIN — ADMIN FULL CONTROL');
+
+            // Machine overview: configuration version, connections, liabilities, deployed SHA
+            await page.locator('.admin-tab-btn[data-tab="machines"]').click();
+            await expect(page.locator('#admin-machine-overview-list')).toContainText('#1 HAMRA 2.5K');
+            await expect(page.locator('#admin-machine-overview-list')).toContainText('CONFIG');
+            await expect(page.locator('#admin-machine-overview-list')).toContainText('DEPLOYED');
+            await expect(page.locator('#admin-machine-overview-list')).toContainText('PENDING LIABILITIES');
+
+            // Round inspector + recorded-fact replay
+            await page.locator('.admin-tab-btn[data-tab="rounds"]').click();
+            await expect(page.locator('#admin-rounds-list')).toContainText(roundId.replace(/-/g, '').slice(0, 10).toUpperCase());
+            await page.locator('#admin-round-id').fill(roundId);
+            await page.locator('#admin-round-inspect-btn').click();
+            await expect(page.locator('#admin-round-detail')).toBeVisible({ timeout: 15000 });
+            await expect(page.locator('#admin-round-detail')).toContainText('COMMAND SEQUENCE');
+            await expect(page.locator('#admin-round-detail')).toContainText('TAKE HALF');
+            await expect(page.locator('#admin-round-detail')).toContainText('TOTAL DEBITS');
+            await expect(page.locator('#admin-round-detail')).toContainText('RETRIES');
+            await expect(page.locator('#admin-round-detail')).toContainText('RECONNECTS');
+            await page.locator('#admin-round-replay-btn').click();
+            await expect(page.locator('#admin-round-replay-result')).toContainText(/REPLAY MATCH/i, { timeout: 15000 });
+            await expect(page.locator('#admin-round-replay-result')).toContainText(/no new random draw|recorded/i);
+
+            // QA actions require confirmation + reason, mutate simulated credits, and redact secrets in audit export
+            const testerUserId = await page.evaluate(async () => {
+                const users = await apiCall('GET', '/api/Admin/users');
+                return users.find(user => user.username === 'tester')?.userId || null;
+            });
+            expect(testerUserId).toMatch(/^[0-9a-f-]{36}$/i);
+            const unconfirmedDenied = await page.evaluate(async () => {
+                try {
+                    await apiCall('POST', '/api/Admin/qa/actions', { action: 'cabinet_disable', machineId: 2, reason: 'missing confirmation', confirmed: false });
+                    return false;
+                } catch { return true; }
+            });
+            expect(unconfirmedDenied).toBe(true);
+            const qa = await page.evaluate(async ({ targetUserId }) => apiCall('POST', '/api/Admin/qa/actions', {
+                action: 'simulated_credit_seed',
+                machineId: 1,
+                targetUserId,
+                amount: 5000,
+                reason: 'E2E token=supersecret123 C:\\Users\\secretuser\\file',
+                confirmed: true
+            }), { targetUserId: testerUserId });
+            expect(qa.outcome).toBe('succeeded');
+            expect(Number(qa.walletBalance)).toBeGreaterThan(0);
+
+            const auditExport = await page.evaluate(async () => {
+                const res = await fetch('/api/Admin/audit/export/redacted', {
+                    headers: { Authorization: 'Bearer ' + sessionStorage.getItem('lucky5_token') }
+                });
+                return { status: res.status, text: await res.text() };
+            });
+            expect(auditExport.status).toBe(200);
+            expect(auditExport.text).toContain('simulated_credit_seed');
+            expect(auditExport.text).not.toContain('supersecret123');
+            expect(auditExport.text).not.toContain('secretuser');
+
+            // Agent registry: registration, duplicate-work detection, secret redaction, ownership enforcement, pause control, audit trail
+            await page.evaluate(async () => {
+                await apiCall('POST', '/api/Admin/agent-tools/registry/register', {
+                    agentId: 'e2e-builder-a', name: 'E2E Builder A', owner: 'owner-e2e', capabilities: ['build', 'test'],
+                    branch: 'e2e-branch-a', commitSha: 'd0f6604', taskId: 'e2e-task-a', taskTitle: 'E2E task A',
+                    evidencePath: 'C:\\Users\\alice\\evidence.json', blockerState: 'token=supersecret123', leaseSeconds: 300
+                });
+                await apiCall('POST', '/api/Admin/agent-tools/registry/register', {
+                    agentId: 'e2e-reviewer-b', name: 'E2E Reviewer B', owner: 'owner-e2e', capabilities: ['review'],
+                    branch: 'e2e-branch-b', commitSha: 'd0f6604', taskId: 'e2e-task-b', taskTitle: 'E2E task B', leaseSeconds: 300
+                });
+            });
+            await page.locator('.admin-tab-btn[data-tab="agent-tools"]').click();
+            await expect(page.locator('#admin-agent-tools-list')).toContainText('E2E Builder A');
+            await expect(page.locator('#admin-agent-tools-list')).toContainText('DUPLICATE WORK');
+            await expect(page.locator('#admin-agent-tools-list')).not.toContainText('supersecret123');
+            await expect(page.locator('#admin-agent-tools-list')).not.toContainText('alice');
+            await expect(page.locator('#admin-agent-tools-audit')).toContainText('REGISTER');
+
+            const duplicateBranchDenied = await page.evaluate(async () => {
+                try {
+                    await apiCall('POST', '/api/Admin/agent-tools/registry/register', {
+                        agentId: 'e2e-duplicate', name: 'Dup', owner: 'other-owner', capabilities: ['x'],
+                        branch: 'e2e-branch-a', commitSha: 'd0f6604', taskId: 'e2e-task-c', taskTitle: 'Duplicate branch'
+                    });
+                    return false;
+                } catch { return true; }
+            });
+            expect(duplicateBranchDenied).toBe(true);
+
+            await page.locator('[data-agent-control="pause"][data-agent-id="e2e-builder-a"]').click();
+            await expect(page.locator('#admin-modal-inputs input')).toBeFocused();
+            await page.locator('#admin-modal-inputs input').fill('E2E pause check');
+            await page.locator('#admin-modal-btn-confirm').click();
+            await expect(page.locator('#admin-agent-tools-list')).toContainText('PAUSED', { timeout: 15000 });
+            await expect(page.locator('#admin-agent-tools-audit')).toContainText('PAUSE');
+
+            // Assign auditor role and verify read-only admin console + server enforcement
+            await page.evaluate(async id => apiCall('POST', `/api/Admin/users/${id}/role`, { role: 'Auditor' }), testerUserId);
+            auditorContext = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+            await auditorContext.route(/fonts\.google|fonts\.gstatic/i, route => route.abort());
+            const auditorPage = await auditorContext.newPage();
+            auditorPage.on('pageerror', error => errors.push(error.message));
+            const auditorFx = cabinetFixture(auditorPage, 1);
+            await auditorFx.signIn();
+            await auditorPage.locator('#nav-admin').click();
+            await expect(auditorPage.locator('#admin-screen.active')).toBeVisible({ timeout: 15000 });
+            await expect(auditorPage.locator('#admin-role-banner')).toContainText('AUDITOR — READ-ONLY');
+            await expect(auditorPage.locator('#admin-create-user-btn')).toBeHidden();
+            await expect(auditorPage.locator('#qa-temp-reset-btn')).toBeHidden();
+            await auditorPage.locator('.admin-tab-btn[data-tab="audit"]').click();
+            await expect(auditorPage.locator('#admin-audit-export-redacted-btn')).toBeVisible();
+            const auditorWriteDenied = await auditorPage.evaluate(async () => {
+                try {
+                    await apiCall('POST', '/api/Admin/qa/actions', { action: 'cabinet_disable', machineId: 2, reason: 'auditor must be denied', confirmed: true });
+                    return false;
+                } catch { return true; }
+            });
+            expect(auditorWriteDenied).toBe(true);
+            const auditorReadOk = await auditorPage.evaluate(async () => {
+                const rows = await apiCall('GET', '/api/Admin/machines/overview');
+                return Array.isArray(rows) && rows.length > 0;
+            });
+            expect(auditorReadOk).toBe(true);
+            expect(errors).toEqual([]);
+        } finally {
+            await auditorContext?.close();
+            await context.close();
+        }
+    });
+});
+
+test.describe('Milestone 7 auditing, observability, analytics guardrails and privacy', () => {
+    test.skip(process.env.LUCKY5_BROWSER_FIXTURE !== '1', 'Requires the isolated Milestone 7 observability browser fixture');
+    test.use({ baseURL: 'http://127.0.0.1:5086' });
+
+    test('defaults analytics to no-op, enforces kill switch/sampling/redaction, emits structured error status/trace ID, and versions health reports', async ({ browser }) => {
+        test.setTimeout(90000);
+        const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+        await context.route(/fonts\.google|fonts\.gstatic/i, route => route.abort());
+        const page = await context.newPage();
+        const errors = [];
+        const externalAnalyticsRequests = [];
+        page.on('pageerror', error => errors.push(error.message));
+        page.on('request', request => {
+            try {
+                const url = new URL(request.url());
+                if (url.hostname !== '127.0.0.1' && /(?:posthog|analytics)/i.test(url.href)) {
+                    externalAnalyticsRequests.push(url.href);
+                }
+            } catch { /* ignore malformed request URL */ }
+        });
+
+        try {
+            await page.goto('/');
+            await page.waitForLoadState('networkidle').catch(() => {});
+            const defaultState = await page.evaluate(() => ({
+                enabled: window.Lucky5Analytics.isEnabled(),
+                killed: window.Lucky5Analytics.killSwitch(),
+                track: window.Lucky5Analytics.track('login_completed', { role: 'player' })
+            }));
+            expect(defaultState).toEqual({ enabled: false, killed: false, track: false });
+            expect(externalAnalyticsRequests).toEqual([]);
+
+            const guardrails = await page.evaluate(() => {
+                const calls = [];
+                window.posthog = { capture: (...args) => calls.push(args) };
+                window.LUCKY5_ANALYTICS_ENABLED = true;
+                window.Lucky5Analytics.setKillSwitch(true);
+                const killedTrack = window.Lucky5Analytics.track('login_completed', { role: 'player' });
+                const killedError = window.Lucky5Analytics.captureError(503, 'trace-killed', 'api_get');
+                window.Lucky5Analytics.setKillSwitch(false);
+                const allowedTrack = window.Lucky5Analytics.track('cash_out_completed', {
+                    amount: 100, wallet_balance: 200,
+                    username: 'private-user', email: 'private@example.test', token: 'secret-token'
+                });
+                const errorTrack = window.Lucky5Analytics.captureError(401, '0HN:TRACE-77', 'api_get');
+                const disallowedEvent = window.Lucky5Analytics.track('free_text_event', { reason: 'private note' });
+                return { killedTrack, killedError, allowedTrack, errorTrack, disallowedEvent, calls };
+            });
+            expect(guardrails.killedTrack).toBe(false);
+            expect(guardrails.killedError).toBe(false);
+            expect(guardrails.allowedTrack).toBe(true);
+            expect(guardrails.errorTrack).toBe(true);
+            expect(guardrails.disallowedEvent).toBe(false);
+            expect(guardrails.calls.length).toBe(2);
+            expect(guardrails.calls[0]).toEqual(['cash_out_completed', { amount: 100, wallet_balance: 200 }]);
+            expect(guardrails.calls[1]).toEqual(['client_error', { context: 'api_get', status_code: 401, trace_id: '0HN:TRACE-77' }]);
+
+            const fx = cabinetFixture(page, 1, 5000);
+            await fx.signIn();
+
+            // API error analytics capture includes status + trace ID, never personal content
+            const apiErrorCapture = await page.evaluate(async () => {
+                const calls = [];
+                window.posthog = { capture: (...args) => calls.push(args) };
+                window.LUCKY5_ANALYTICS_ENABLED = true;
+                window.Lucky5Analytics.setKillSwitch(false);
+                let caught;
+                try {
+                    await apiCall('GET', '/api/Admin/dashboard');
+                } catch (error) {
+                    caught = { status: error.status, traceId: error.traceId || error.data?.traceId || '', message: error.message };
+                }
+                return { caught, calls };
+            });
+            expect(apiErrorCapture.caught.status).toBe(401);
+            expect(apiErrorCapture.caught.traceId).toBeTruthy();
+            const clientError = apiErrorCapture.calls.find(call => call[0] === 'client_error');
+            expect(clientError).toBeTruthy();
+            expect(clientError[1].status_code).toBe(401);
+            expect(clientError[1].trace_id).toBe(apiErrorCapture.caught.traceId);
+            expect(clientError[1].context).toMatch(/^api_get$/);
+            expect(JSON.stringify(clientError[1])).not.toMatch(/tester|password|@|token=|secret/i);
+
+            // Structured server error response contains trace ID/status and no sensitive content
+            const rawError = await page.evaluate(async () => {
+                const response = await fetch('/api/Admin/dashboard');
+                return { status: response.status, body: await response.text() };
+            });
+            expect(rawError.status).toBe(401);
+            expect(rawError.body).toMatch(/TraceId/i);
+            expect(rawError.body).not.toMatch(/stack|Exception at|password|@lucky5/i);
+
+            // Versioned health/version report
+            const version = await page.evaluate(async () => (await fetch('/health/version')).json());
+            expect(version.commit_sha).toBeTruthy();
+            expect(version.config_version).toBeTruthy();
+            expect(version.rng_version).toBeTruthy();
+            expect(version.paytable_version).toBeTruthy();
+            expect(version.bonus_rule_version).toBeTruthy();
+            expect(version.profile_sha256).toMatch(/^[0-9a-f]{64}$/);
+            expect(errors).toEqual([]);
+        } finally {
+            await context.close();
+        }
+    });
+});
+
 test.describe('Milestone 3 auto-hold, BET and DEAL reliability', () => {
     test.skip(process.env.LUCKY5_BROWSER_FIXTURE !== '1', 'Requires the isolated Milestone 3 advice fixture');
     test.use({ baseURL: 'http://127.0.0.1:5083' });
@@ -2464,5 +2745,116 @@ test.describe('Milestone 3 auto-hold, BET and DEAL reliability', () => {
         const manualBetReason = await page.locator('#btn-deal').getAttribute('data-disabled-reason');
         expect(manualBetReason).toMatch(/BELOW LAST STAKE \(2,600\)/i);
         expect(errors).toEqual([]);
+    });
+});
+
+test.describe('Milestone 5 UI, accessibility and visual polish', () => {
+    test.skip(process.env.LUCKY5_BROWSER_FIXTURE !== '1', 'Requires the isolated Milestone 5 a11y browser fixture');
+    test.use({ baseURL: 'http://127.0.0.1:5084' });
+
+    test('supports keyboard-only play, explicit HUD states, Escape focus-safe menu/activity drawer, high contrast, reduced motion, and narrow 360px mobile viewport', async ({ browser }) => {
+        test.setTimeout(90000);
+        const context = await browser.newContext({ viewport: { width: 360, height: 740 }, reducedMotion: 'reduce' });
+        await context.route(/fonts\.google|fonts\.gstatic/i, route => route.abort());
+        const page = await context.newPage();
+        const errors = [];
+        page.on('pageerror', err => errors.push(err.message));
+
+        try {
+            const fx = cabinetFixture(page, 1, 10000);
+            await fx.signIn();
+            await fx.openMachine(1);
+            await fx.fundMachine(1, 10000);
+
+            // Verify explicit HUD state, machine identity, confirmed badge, and screen-reader labels
+            const hud = page.locator('#cabinet-status-hud');
+            await expect(hud).toBeVisible();
+            await expect(page.locator('#hud-state-badge')).toHaveText('READY');
+            await expect(page.locator('#hud-identity')).toContainText('CAB #1');
+            await expect(page.locator('#hud-confirm-badge')).toContainText('CONFIRMED');
+            await expect(page.locator('#hud-ledger-summary')).toBeVisible();
+            await expect(page.locator('#hud-ledger-summary')).toContainText(/BAL /);
+            await expect(page.locator('#game-message')).toHaveAttribute('aria-live', 'polite');
+            await expect(page.locator('.cab-hold[data-index="0"]')).toHaveAttribute('aria-label', /Hold slot 1/i);
+
+            const assertHudDoesNotOverlapMeters = async () => {
+                const boxes = await page.evaluate(() => {
+                    const rect = selector => {
+                        const el = document.querySelector(selector);
+                        if (!el) return null;
+                        const r = el.getBoundingClientRect();
+                        return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+                    };
+                    return {
+                        hud: rect('#cabinet-status-hud'),
+                        credits: rect('#credit-stake-bar'),
+                        paytable: rect('#paytable'),
+                        holdRow: rect('#hold-row')
+                    };
+                });
+                const overlaps = (a, b) => Boolean(a && b && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top);
+                expect(boxes.hud).not.toBeNull();
+                expect(overlaps(boxes.hud, boxes.credits)).toBe(false);
+                expect(overlaps(boxes.hud, boxes.paytable)).toBe(false);
+                expect(overlaps(boxes.hud, boxes.holdRow)).toBe(false);
+            };
+            await assertHudDoesNotOverlapMeters();
+
+            // Keyboard-only play: B (BET) -> D (DEAL) -> 1 (HOLD toggle) -> D (DRAW)
+            const betDone = fx.commandResponse('reserve_stake');
+            await page.keyboard.press('b');
+            await betDone;
+            // Full House jackpot-rank mode updates accessible label away from "Hold card 1"
+            await expect(page.locator('.cab-hold[data-index="0"]')).toHaveAttribute('aria-label', 'Select Full House jackpot rank');
+            const dealDone = fx.commandResponse('deal');
+            await expect(page.locator('#btn-deal')).toBeEnabled();
+            await page.keyboard.press('d');
+            await dealDone;
+            await expect(page.locator('#hud-state-badge')).toHaveText('CHOOSE HOLDS', { timeout: 15000 });
+            await expect(page.locator('#hud-identity')).not.toContainText('RND —');
+            await expect(page.locator('.cab-hold[data-index="0"]')).toHaveAttribute('aria-label', 'Hold slot 1');
+            await assertHudDoesNotOverlapMeters();
+            await expect(page.locator('.cab-hold[data-index="1"]')).toBeEnabled({ timeout: 15000 });
+
+            const holdDone = fx.commandResponse('hold');
+            await page.keyboard.press('1');
+            await holdDone;
+            await expect(page.locator('#btn-deal')).toBeEnabled({ timeout: 15000 });
+
+            const drawDone = fx.commandResponse('draw');
+            await page.keyboard.press('d');
+            await drawDone;
+            await expect(page.locator('#btn-bet')).toBeEnabled({ timeout: 15000 });
+            await expect(page.locator('#hud-state-badge')).toHaveText('READY');
+            const settledSnap = await fx.readSnapshot(1);
+            const settledBalance = Number(settledSnap.credits.machine_credits);
+            await expect(page.locator('#cabinet-activity-list .activity-item.is-confirmed').first()).toContainText(`BAL ${settledBalance.toLocaleString('en-US')}`);
+
+            // Open menu via keyboard 'm', verify touch target >= 44px on narrow 360px mobile, toggle high contrast, open activity drawer, Escape closes cleanly with focus restored
+            await page.keyboard.press('m');
+            await expect(page.locator('#menu-panel.is-open')).toBeVisible();
+            const hcHeight = await page.locator('#btn-high-contrast').evaluate(el => Math.round(el.getBoundingClientRect().height));
+            expect(hcHeight).toBeGreaterThanOrEqual(44);
+            await page.locator('#btn-high-contrast').click();
+            expect(await page.evaluate(() => document.body.classList.contains('high-contrast'))).toBe(true);
+            await page.locator('#btn-activity-log').click();
+            await expect(page.locator('#cabinet-activity-drawer.is-open')).toBeVisible();
+            await expect(page.locator('#cabinet-activity-list .activity-item.is-confirmed').first()).toBeVisible();
+            await page.keyboard.press('Escape');
+            await expect(page.locator('#cabinet-activity-drawer')).toBeHidden();
+            // Confirm no focus trap / background inert stuck after drawer close
+            expect(await page.evaluate(() => Boolean(document.getElementById('game-container')?.inert))).toBe(false);
+            await expect(page.locator('#btn-menu')).toBeFocused();
+            // Menu -> Escape closes menu and returns focus to menu button with no stuck inert
+            await page.keyboard.press('m');
+            await expect(page.locator('#menu-panel.is-open')).toBeVisible();
+            await page.keyboard.press('Escape');
+            await expect(page.locator('#menu-panel')).not.toHaveClass(/is-open/);
+            await expect(page.locator('#btn-menu')).toBeFocused();
+            expect(await page.evaluate(() => Boolean(document.getElementById('game-container')?.inert))).toBe(false);
+            expect(errors).toEqual([]);
+        } finally {
+            await context.close();
+        }
     });
 });

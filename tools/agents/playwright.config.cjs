@@ -59,7 +59,10 @@ module.exports = defineConfig({
         { ...browserFixture(5080), env: { LUCKY5_BROWSER_TAKE_HALF_FIXTURE: '1' } },
         browserFixture(5081),
         browserFixture(5082),
-        { ...browserFixture(5083), env: { LUCKY5_BROWSER_ADVICE_FIXTURE: '1' } }
+        { ...browserFixture(5083), env: { LUCKY5_BROWSER_ADVICE_FIXTURE: '1' } },
+        browserFixture(5084),
+        browserFixture(5085),
+        browserFixture(5086)
     ] : undefined,
     use: {
         baseURL: url,

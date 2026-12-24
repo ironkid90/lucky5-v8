@@ -5,6 +5,7 @@ using Lucky5.Application.Contracts;
 using Lucky5.Application.Dtos;
 using Lucky5.Application.Requests;
 using Lucky5.Domain.Entities;
+using Lucky5.Domain.Game.CleanRoom;
 using Microsoft.AspNetCore.Mvc;
 
 [ApiController]
@@ -14,12 +15,13 @@ public sealed class AdminController(
     IAdminAuditService auditService,
     ICabinetDeviceAuthService cabinetDeviceAuthService,
     Lucky5.Application.Interfaces.IDataStore store,
-    Lucky5.Infrastructure.Services.OperatorCreditService operatorCredits) : ControllerBase
+    Lucky5.Infrastructure.Services.OperatorCreditService operatorCredits,
+    Lucky5.Infrastructure.Services.AdminOperationsService adminOperations) : ControllerBase
 {
     [HttpGet("dashboard")]
     public async Task<ActionResult<ApiResponse<AdminDashboardDto>>> GetDashboard(CancellationToken cancellationToken)
     {
-        HttpContext.RequireAdminRole();
+        HttpContext.RequireAdminReadRole();
         var dashboard = await adminService.GetDashboardAsync(cancellationToken);
         return Ok(ApiResponse<AdminDashboardDto>.Ok(dashboard, traceId: HttpContext.TraceIdentifier));
     }
@@ -28,7 +30,7 @@ public sealed class AdminController(
     public async Task<ActionResult<ApiResponse<IReadOnlyList<AdminAuditEntryDto>>>> ListAudit(
         [FromQuery] AdminAuditQuery filter, [FromQuery] int take, CancellationToken cancellationToken)
     {
-        HttpContext.RequireAdminRole();
+        HttpContext.RequireAdminReadRole();
         var records = await auditService.ListRecentAsync(take <= 0 ? 100 : take, cancellationToken, filter);
         return Ok(ApiResponse<IReadOnlyList<AdminAuditEntryDto>>.Ok(records, traceId: HttpContext.TraceIdentifier));
     }
@@ -36,16 +38,20 @@ public sealed class AdminController(
     [HttpGet("audit.csv")]
     public async Task<IActionResult> ExportAudit([FromQuery] AdminAuditQuery filter, CancellationToken ct)
     {
-        HttpContext.RequireAdminRole();
+        HttpContext.RequireAdminReadRole();
         var records = await auditService.ListRecentAsync(500, ct, filter);
         if (records.Count == 500)
             Response.Headers["X-Next-Audit-Before-Sequence"] = records[^1].SequenceNumber.ToString();
-        var csv = new System.Text.StringBuilder("sequence,created_utc,actor,role,action,target_type,target,machine,outcome,reason\r\n");
+        var profile = MachineProfileRegistry.Active;
+        var deployedSha = Lucky5.Infrastructure.Services.AdminOperationsService.GetDeployedSha();
+        var csv = new System.Text.StringBuilder("sequence,created_utc,actor,role,action,target_type,target,machine,outcome,reason,config_version,rng_version,paytable_version,deployed_sha\r\n");
         foreach (var row in records)
         {
             csv.AppendJoin(',', row.SequenceNumber.ToString(), row.CreatedUtc.ToString("O"), row.ActorUserId.ToString("D"),
                 CsvCell.Quote(row.ActorRole), CsvCell.Quote(row.Action), CsvCell.Quote(row.TargetType), CsvCell.Quote(row.TargetId),
-                row.MachineId?.ToString() ?? "", CsvCell.Quote(row.Outcome), CsvCell.Quote(row.Reason));
+                row.MachineId?.ToString() ?? "", CsvCell.Quote(row.Outcome), CsvCell.Quote(row.Reason),
+                CsvCell.Quote(profile.Version), CsvCell.Quote(profile.Rng.VersionId),
+                CsvCell.Quote(profile.PaytableVersion), CsvCell.Quote(deployedSha));
             csv.Append("\r\n");
         }
         return File(System.Text.Encoding.UTF8.GetBytes(csv.ToString()), "text/csv; charset=utf-8", "lucky5-audit.csv");
@@ -54,7 +60,7 @@ public sealed class AdminController(
     [HttpGet("users")]
     public async Task<ActionResult<ApiResponse<IReadOnlyList<AdminUserDto>>>> ListUsers(CancellationToken cancellationToken)
     {
-        HttpContext.RequireAdminRole();
+        HttpContext.RequireAdminReadRole();
         var users = await adminService.ListUsersAsync(cancellationToken);
         return Ok(ApiResponse<IReadOnlyList<AdminUserDto>>.Ok(users, traceId: HttpContext.TraceIdentifier));
     }
@@ -62,7 +68,7 @@ public sealed class AdminController(
     [HttpGet("users/search")]
     public async Task<ActionResult<ApiResponse<IReadOnlyList<AdminUserDto>>>> SearchUsers([FromQuery] string q, CancellationToken cancellationToken)
     {
-        HttpContext.RequireAdminRole();
+        HttpContext.RequireAdminReadRole();
         if (string.IsNullOrWhiteSpace(q)) return BadRequest(ApiResponse<IReadOnlyList<AdminUserDto>>.Fail("Query parameter 'q' is required", traceId: HttpContext.TraceIdentifier));
         var users = await adminService.SearchUsersAsync(q, cancellationToken);
         return Ok(ApiResponse<IReadOnlyList<AdminUserDto>>.Ok(users, traceId: HttpContext.TraceIdentifier));
@@ -71,7 +77,7 @@ public sealed class AdminController(
     [HttpGet("users/{userId:guid}")]
     public async Task<ActionResult<ApiResponse<AdminUserDto>>> GetUser(Guid userId, CancellationToken cancellationToken)
     {
-        HttpContext.RequireAdminRole();
+        HttpContext.RequireAdminReadRole();
         var user = await adminService.GetUserAsync(userId, cancellationToken);
         return Ok(ApiResponse<AdminUserDto>.Ok(user, traceId: HttpContext.TraceIdentifier));
     }
@@ -79,7 +85,7 @@ public sealed class AdminController(
     [HttpGet("users/{userId:guid}/detail")]
     public async Task<ActionResult<ApiResponse<AdminUserDetailDto>>> GetUserDetail(Guid userId, CancellationToken cancellationToken)
     {
-        HttpContext.RequireAdminRole();
+        HttpContext.RequireAdminReadRole();
         var user = await adminService.GetUserDetailAsync(userId, cancellationToken);
         return Ok(ApiResponse<AdminUserDetailDto>.Ok(user, traceId: HttpContext.TraceIdentifier));
     }
@@ -176,7 +182,7 @@ public sealed class AdminController(
     [HttpGet("agents/summary")]
     public async Task<ActionResult<ApiResponse<IReadOnlyList<AgentSummaryDto>>>> GetAgentsSummary(CancellationToken cancellationToken)
     {
-        HttpContext.RequireAdminRole();
+        HttpContext.RequireAdminReadRole(allowTester: true);
         var summaries = await adminService.GetAgentsSummaryAsync(cancellationToken);
         return Ok(ApiResponse<IReadOnlyList<AgentSummaryDto>>.Ok(summaries, traceId: HttpContext.TraceIdentifier));
     }
@@ -234,31 +240,18 @@ public sealed class AdminController(
     public sealed record ChangeAccountStatusRequest(bool IsActive, string Reason);
 
     [HttpGet("rounds/{roundId:guid}/replay")]
-    public async Task<ActionResult<ApiResponse<object>>> ReplayCompletedRound(Guid roundId, CancellationToken ct)
+    public async Task<ActionResult<ApiResponse<AdminRoundReplayDto>>> ReplayCompletedRound(Guid roundId, CancellationToken ct)
     {
-        var actor = HttpContext.RequireAdminRole();
-        var round = await store.GetRoundAsync(roundId) ?? throw new KeyNotFoundException("Round not found");
-        if (!round.IsCompleted || round.OutstandingAward > 0 || round.CleanRoomState is not { } state)
-            throw new InvalidOperationException("Only completed, settled hands can be replayed");
-        var initial = Lucky5.Domain.Game.CleanRoom.FiveCardDrawState.Create(state.SeedToken, state.Deck,
-            Lucky5.Domain.Game.CleanRoom.FiveCardDrawEngine.ParseCards(round.InitialCards.Select(card => card.Code)));
-        var held = Lucky5.Domain.Game.CleanRoom.FiveCardDrawEngine.Reduce(initial,
-            new Lucky5.Domain.Game.CleanRoom.RoundAction(Lucky5.Domain.Game.CleanRoom.RoundActionKind.SetHoldMask, HoldMask: state.Held));
-        var replayed = Lucky5.Domain.Game.CleanRoom.FiveCardDrawEngine.Reduce(held,
-            new Lucky5.Domain.Game.CleanRoom.RoundAction(Lucky5.Domain.Game.CleanRoom.RoundActionKind.Draw));
-        await auditService.AppendAsync(new AdminAuditWriteDto(actor, "admin", "round.replay", "round", roundId.ToString("D")), ct);
-        return Ok(ApiResponse<object>.Ok(new
-        {
-            round.RoundId, round.MachineId, round.RulesVersion, round.BetAmount,
-            round.OriginalWinAmount, round.SettledAmount, round.JackpotWinAmount, round.InitialCards, round.FinalCards,
-            Matches = replayed.Hand.Select(card => card.ToLegacyPokerCard().Code).SequenceEqual(round.FinalCards.Select(card => card.Code))
-        }, traceId: HttpContext.TraceIdentifier));
+        var (actor, role) = HttpContext.RequireAdminReadRole(allowTester: true);
+        var replay = await adminOperations.ReplayRecordedRoundAsync(roundId, ct);
+        await auditService.AppendAsync(new AdminAuditWriteDto(actor, role, "round.replay", "round", roundId.ToString("D")), ct);
+        return Ok(ApiResponse<AdminRoundReplayDto>.Ok(replay, traceId: HttpContext.TraceIdentifier));
     }
 
     [HttpGet("cabinet-devices")]
     public async Task<ActionResult<ApiResponse<IReadOnlyList<CabinetDeviceDto>>>> ListCabinetDevices(CancellationToken cancellationToken)
     {
-        HttpContext.RequireAdminRole();
+        HttpContext.RequireAdminReadRole();
         var devices = await cabinetDeviceAuthService.ListDevicesAsync(cancellationToken);
         return Ok(ApiResponse<IReadOnlyList<CabinetDeviceDto>>.Ok(devices, traceId: HttpContext.TraceIdentifier));
     }
@@ -266,7 +259,7 @@ public sealed class AdminController(
     [HttpGet("cabinet-devices/{deviceId:guid}")]
     public async Task<ActionResult<ApiResponse<CabinetDeviceDto>>> GetCabinetDevice(Guid deviceId, CancellationToken cancellationToken)
     {
-        HttpContext.RequireAdminRole();
+        HttpContext.RequireAdminReadRole();
         var device = await cabinetDeviceAuthService.GetDeviceAsync(deviceId, cancellationToken);
         return Ok(ApiResponse<CabinetDeviceDto>.Ok(device, traceId: HttpContext.TraceIdentifier));
     }
@@ -290,7 +283,7 @@ public sealed class AdminController(
     [HttpGet("machines")]
     public async Task<ActionResult<ApiResponse<IReadOnlyList<AdminMachineDto>>>> ListMachines(CancellationToken cancellationToken)
     {
-        HttpContext.RequireAdminRole();
+        HttpContext.RequireAdminReadRole(allowTester: true);
         var machines = await adminService.ListMachinesAsync(cancellationToken);
         return Ok(ApiResponse<IReadOnlyList<AdminMachineDto>>.Ok(machines, traceId: HttpContext.TraceIdentifier));
     }
@@ -298,7 +291,7 @@ public sealed class AdminController(
     [HttpGet("machines/{machineId:int}")]
     public async Task<ActionResult<ApiResponse<AdminMachineDto>>> GetMachine(int machineId, CancellationToken cancellationToken)
     {
-        HttpContext.RequireAdminRole();
+        HttpContext.RequireAdminReadRole(allowTester: true);
         var machine = await adminService.GetMachineAsync(machineId, cancellationToken);
         return Ok(ApiResponse<AdminMachineDto>.Ok(machine, traceId: HttpContext.TraceIdentifier));
     }
@@ -306,7 +299,7 @@ public sealed class AdminController(
     [HttpGet("machines/{machineId:int}/detail")]
     public async Task<ActionResult<ApiResponse<AdminMachineDetailDto>>> GetMachineDetail(int machineId, CancellationToken cancellationToken)
     {
-        HttpContext.RequireAdminRole();
+        HttpContext.RequireAdminReadRole(allowTester: true);
         var machine = await adminService.GetMachineDetailAsync(machineId, cancellationToken);
         return Ok(ApiResponse<AdminMachineDetailDto>.Ok(machine, traceId: HttpContext.TraceIdentifier));
     }

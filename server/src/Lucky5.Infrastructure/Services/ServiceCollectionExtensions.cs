@@ -62,6 +62,8 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IAdminService, AdminService>();
         services.AddScoped<IAdminContentService, AdminContentService>();
         services.AddScoped<IAdminAuditService, AdminAuditService>();
+        services.AddScoped<AdminOperationsService>();
+        services.AddSingleton<AgentOperationsRegistry>();
         services.AddScoped<ICabinetDeviceAuthService, CabinetDeviceAuthService>();
         services.AddScoped<IGeneralService, GeneralService>();
         services.AddScoped<IRewardService, RewardService>();

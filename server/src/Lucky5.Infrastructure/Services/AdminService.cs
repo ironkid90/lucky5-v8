@@ -180,7 +180,7 @@ public sealed class AdminService(InMemoryDataStore store, PersistenceStore? pers
     }
 
     private static string NormalizeRole(string value)
-        => value.Trim().ToLowerInvariant() is "player" or "agent" or "admin" ? value.Trim().ToLowerInvariant()
+        => value.Trim().ToLowerInvariant() is "player" or "agent" or "admin" or "auditor" or "tester" ? value.Trim().ToLowerInvariant()
             : throw new ArgumentException("Unknown role");
 
     private async Task<AdminUserDto> ProjectUserAsync(User user)

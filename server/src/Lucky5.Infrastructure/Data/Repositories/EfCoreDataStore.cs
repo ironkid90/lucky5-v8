@@ -244,6 +244,12 @@ public class EfCoreDataStore : IDataStore
         return await _context.Machines.FindAsync(machineId);
     }
 
+    public async Task UpdateMachineAsync(Machine machine)
+    {
+        _context.Machines.Update(machine);
+        await _context.SaveChangesAsync();
+    }
+
     public async Task<List<Offer>> GetOffersAsync()
     {
         return await _context.Offers.ToListAsync();
@@ -304,6 +310,26 @@ public class EfCoreDataStore : IDataStore
             _context.TermsDocuments.Add(terms);
         }
         await _context.SaveChangesAsync();
+    }
+
+    public async Task<IReadOnlyList<CabinetCommandRecord>> ListCabinetCommandRecordsAsync(int machineId, int take)
+    {
+        var bounded = Math.Clamp(take, 1, 1000);
+        return await _context.CabinetCommandRecords
+            .Where(record => record.MachineId == machineId)
+            .OrderByDescending(record => record.CreatedUtc)
+            .Take(bounded)
+            .ToListAsync();
+    }
+
+    public async Task<IReadOnlyList<CabinetEventRecord>> ListCabinetEventRecordsAsync(int machineId, int take)
+    {
+        var bounded = Math.Clamp(take, 1, 1000);
+        return await _context.CabinetEventRecords
+            .Where(record => record.MachineId == machineId)
+            .OrderByDescending(record => record.CreatedUtc)
+            .Take(bounded)
+            .ToListAsync();
     }
 
     public async Task DeleteTermsAsync()

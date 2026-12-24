@@ -433,7 +433,23 @@ const transportClient = typeof Lucky5ApiClient !== 'undefined'
     ? new Lucky5ApiClient.ApiClient({ baseUrl: API, tokenProvider: () => token })
     : null;
 
+function reportApiErrorForAnalytics(method, error) {
+    if (!window.Lucky5Analytics?.captureError) return;
+    const status = Number(error?.status || 0);
+    const traceId = error?.traceId || error?.data?.traceId || error?.data?.TraceId || 'unavailable';
+    window.Lucky5Analytics.captureError(status, traceId, `api_${String(method || 'request').toLowerCase()}`);
+}
+
 async function apiCall(method, path, body, signal) {
+    try {
+        return await apiCallCore(method, path, body, signal);
+    } catch (error) {
+        reportApiErrorForAnalytics(method, error);
+        throw error;
+    }
+}
+
+async function apiCallCore(method, path, body, signal) {
     if (transportClient) return transportClient.request(method, path, body, { signal });
     const opts = {
         method,
@@ -640,7 +656,7 @@ window.advanceTime = function advanceTime(ms) {
 
 function setActiveScreen(screenName) {
     debugLog('setActiveScreen', { screenName });
-    if (screenName === 'admin' && currentRole !== 'admin') {
+    if (screenName === 'admin' && !(window.CabinetAdminVNext?.hasAdminConsoleAccess?.() ?? (currentRole === 'admin'))) {
         screenName = 'lobby';
     }
     ['lobby','wallet','admin','game'].forEach(name => {
@@ -659,18 +675,52 @@ function setLobbyNavActive(target) {
     if (activeNav) activeNav.classList.add('active');
 }
 
+let _menuOpenerEl = null;
+
+function syncOverlayInertState() {
+    const container = document.getElementById('game-container');
+    const menuPanel = document.getElementById('menu-panel');
+    const drawer = document.getElementById('cabinet-activity-drawer');
+    const modalOpen = Boolean(cabinetModalOpen);
+    const menuOpen = Boolean(menuPanel && (menuPanel.classList.contains('is-open') || menuPanel.classList.contains('visible')));
+    const drawerOpen = Boolean(drawer && drawer.classList.contains('is-open'));
+    if (container) container.inert = modalOpen || menuOpen || drawerOpen;
+    if (menuPanel) menuPanel.inert = modalOpen || drawerOpen;
+    if (drawer) drawer.inert = modalOpen || menuOpen;
+}
+window.syncOverlayInertState = syncOverlayInertState;
+
 function setMenuPanelOpen(isOpen) {
     if (isOpen && !token) return;
     const menuPanel = document.getElementById('menu-panel');
     if (!menuPanel) return;
     const nextOpen = Boolean(isOpen);
+    const wasOpen = menuPanel.classList.contains('is-open');
     menuPanel.classList.toggle('is-open', nextOpen);
     menuPanel.classList.toggle('visible', nextOpen);
     document.body.classList.toggle('menu-open', nextOpen);
+    if (nextOpen && !wasOpen) {
+        _menuOpenerEl = document.activeElement;
+        syncOverlayInertState();
+        const firstBtn = menuPanel.querySelector('button:not([disabled]):not([hidden])');
+        firstBtn?.focus({ preventScroll: true });
+    } else if (!nextOpen && wasOpen) {
+        syncOverlayInertState();
+        if (cabinetModalOpen || cabinetDeparturePending) return;
+        const drawer = document.getElementById('cabinet-activity-drawer');
+        if (!drawer || !drawer.classList.contains('is-open')) {
+            const target = (_menuOpenerEl && _menuOpenerEl.isConnected && !menuPanel.contains(_menuOpenerEl))
+                ? _menuOpenerEl
+                : document.getElementById('btn-menu');
+            _menuOpenerEl = null;
+            target?.focus({ preventScroll: true });
+        }
+    }
 }
+window.setMenuPanelOpen = setMenuPanelOpen;
 
 function activateShellScreen(screenName, navTarget = screenName === 'game' ? null : screenName) {
-    if (screenName === 'admin' && currentRole !== 'admin') {
+    if (screenName === 'admin' && !(window.CabinetAdminVNext?.hasAdminConsoleAccess?.() ?? (currentRole === 'admin'))) {
         screenName = 'lobby';
         navTarget = 'lobby';
     }
@@ -957,6 +1007,13 @@ async function submitCabinetCommand(commandType, payload, retryOnStale = false, 
     savePendingCabinetCommand(command);
     _cabinetCommandBusy = true;
     window.CabinetCommandState?.commands?.beginBusy?.(commandType);
+    window.CabinetA11yHud?.recordActivity?.({
+        action: String(commandType || '').toUpperCase().replace(/_/g, ' '),
+        confirmed: false,
+        detail: 'Sent to server',
+        stateVersion: clientStateVersion,
+        balance
+    });
     setButtonStates();
     let retryStale = false;
     try {
@@ -969,6 +1026,22 @@ async function submitCabinetCommand(commandType, payload, retryOnStale = false, 
         if (window.CabinetSyncState && window.CabinetSyncState.getState().state !== 'ready') {
             window.CabinetSyncState.setState('ready');
         }
+        const snapCredits = readCabinetField(result.snapshot, 'credits') || {};
+        const confirmedBalanceRaw = readCabinetField(snapCredits, 'machineCredits', 'machine_credits');
+        const confirmedBalance = confirmedBalanceRaw !== undefined
+            ? parseCabinetNumber(confirmedBalanceRaw, balance)
+            : (result.snapshot ? parseCabinetNumber(readCabinetField(result.snapshot, 'balance', 'machineCredits'), balance) : balance);
+        const confirmedVersion = parseCabinetNumber(
+            readCabinetField(result.snapshot, 'stateVersion', 'state_version', 'version')
+                ?? result.stateVersion ?? result.state_version,
+            clientStateVersion);
+        window.CabinetA11yHud?.recordActivity?.({
+            action: String(commandType || '').toUpperCase().replace(/_/g, ' '),
+            confirmed: true,
+            detail: result.status === 'duplicate' ? 'Replayed receipt' : 'Server confirmed',
+            stateVersion: confirmedVersion,
+            balance: confirmedBalance
+        });
         // A replay can return a historical receipt. Use it as a version floor for the fresh read.
         if (includeResult || reconcileReplay) _noteAppliedStateVersion(result);
         return includeResult ? result : result.snapshot;
@@ -1527,6 +1600,11 @@ async function reconcileCabinetFromServer() {
 
 if (window.CabinetSyncState && typeof window.CabinetSyncState.setDefaultRetryHandler === 'function') {
     window.CabinetSyncState.setDefaultRetryHandler(reconcileCabinetFromServer);
+}
+if (window.CabinetSyncState && typeof window.CabinetSyncState.subscribe === 'function') {
+    window.CabinetSyncState.subscribe(() => {
+        if (typeof syncCabinetA11yHud === 'function') syncCabinetA11yHud();
+    });
 }
 
 function showNetworkErrorBanner(message, retryFn) {
@@ -2224,17 +2302,22 @@ function setButtonStates() {
             btn.title = reason;
         } else {
             delete btn.dataset.disabledReason;
-            if (!btn.classList.contains('active')) btn.title = '';
+            btn.title = '';
         }
     };
 
     if (window.CabinetCommandState?.deriveButtonStates) {
         const machine = Array.isArray(machines) ? machines.find(m => m.id === machineId) : null;
+        const lockReason = (typeof _initializingCabinet !== 'undefined' && _initializingCabinet) ? 'SYNCING CABINET'
+            : _cabinetCommandBusy ? 'COMMAND IN PROGRESS'
+                : (holdInputRecovery || window.doubleUpRecovery) ? 'SYNCING CABINET'
+                    : isSpectatorMode ? 'SPECTATOR MODE'
+                        : cabinetDeparturePending ? 'LEAVING CABINET'
+                            : cabinetModalOpen ? 'DIALOG OPEN'
+                                : 'ANIMATION IN PROGRESS';
         const derived = window.CabinetCommandState.deriveButtonStates({
             locked,
-            lockReason: (typeof _initializingCabinet !== 'undefined' && _initializingCabinet) ? 'SYNCING CABINET'
-                : _cabinetCommandBusy ? 'COMMAND IN PROGRESS'
-                    : (holdInputRecovery || window.doubleUpRecovery ? 'SYNCING CABINET' : 'ANIMATION IN PROGRESS'),
+            lockReason,
             machineClosed: isMachineClosedForUi(),
             gameState,
             balance,
@@ -2263,10 +2346,16 @@ function setButtonStates() {
             applyDisabledMeta(btn, h.enabled, h.reason);
             if (i === 0) {
                 btn.classList.toggle('fh-target', h.fhTarget);
-                if (h.fhTarget) btn.removeAttribute('aria-pressed');
-                else btn.setAttribute('aria-pressed', String(btn.classList.contains('active')));
+                if (h.fhTarget) {
+                    btn.removeAttribute('aria-pressed');
+                    btn.setAttribute('aria-label', 'Select Full House jackpot rank');
+                } else {
+                    btn.setAttribute('aria-label', 'Hold slot 1');
+                    btn.setAttribute('aria-pressed', String(btn.classList.contains('active')));
+                }
             }
         });
+        syncCabinetA11yHud();
         return;
     }
 
@@ -2315,8 +2404,13 @@ function setButtonStates() {
         if (i === 0) {
             const adjustingJackpotRank = canAdjustJackpotRank();
             btn.classList.toggle('fh-target', adjustingJackpotRank);
-            if (adjustingJackpotRank) btn.removeAttribute('aria-pressed');
-            else btn.setAttribute('aria-pressed', String(btn.classList.contains('active')));
+            if (adjustingJackpotRank) {
+                btn.removeAttribute('aria-pressed');
+                btn.setAttribute('aria-label', 'Select Full House jackpot rank');
+            } else {
+                btn.setAttribute('aria-label', 'Hold slot 1');
+                btn.setAttribute('aria-pressed', String(btn.classList.contains('active')));
+            }
         }
     });
 }
@@ -4234,6 +4328,7 @@ async function doLogout() {
         finally { _intentionalHubStop = false; }
     }
     stopHeartbeat();
+    window.CabinetA11yHud?.setActivityDrawerOpen?.(false);
     setMenuPanelOpen(false);
     clearToken();
     resetGameRuntimeState({ clearSelection: true });
@@ -4247,6 +4342,8 @@ async function doLogout() {
     updateLobbyUsername();
     const adminModal = document.getElementById('admin-modal-container');
     if (adminModal) adminModal.style.display = 'none';
+    cabinetModalOpen = false;
+    syncOverlayInertState();
 }
 
 async function addDemoCredits() {
@@ -4316,7 +4413,8 @@ function updateLobbyUsername() {
     const el = document.getElementById('lobby-username');
     if (el) el.textContent = currentUsername.toUpperCase() || 'PLAYER';
     const navAdmin = document.getElementById('nav-admin');
-    if (navAdmin) navAdmin.style.display = currentRole === 'admin' ? '' : 'none';
+    const canOpenAdmin = window.CabinetAdminVNext?.hasAdminConsoleAccess?.() ?? (currentRole === 'admin');
+    if (navAdmin) navAdmin.style.display = canOpenAdmin ? '' : 'none';
     const resetBtn = document.getElementById('btn-reset-machine');
     if (resetBtn) resetBtn.style.display = currentRole === 'admin' ? '' : 'none';
 }
@@ -4605,7 +4703,6 @@ function showCustomModal({
 
         const opener = document.activeElement;
         const menuPanel = $('#menu-panel');
-        const background = [$('#game-container'), menuPanel].filter(element => !element.inert);
         const tabStops = inputElements.map(({ element }) => element);
         if (!isAlert) tabStops.push(cancelBtn);
         tabStops.push(confirmBtn);
@@ -4615,8 +4712,8 @@ function showCustomModal({
             confirmBtn.removeEventListener('click', handleConfirm);
             cancelBtn.removeEventListener('click', handleCancel);
             document.removeEventListener('keydown', handleKeyDown, true);
-            background.forEach(element => { element.inert = false; });
             cabinetModalOpen = false;
+            syncOverlayInertState();
             setButtonStates();
             if (!cabinetDeparturePending) {
                 const focusTarget = menuPanel.contains(opener) && !menuPanel.classList.contains('is-open')
@@ -4663,9 +4760,12 @@ function showCustomModal({
                 }
             } else if (e.key === 'Enter' && inputElements.some(({ element }) => element === e.target)) {
                 e.preventDefault();
+                e.stopPropagation();
                 if (!e.repeat) handleConfirm();
             } else if (e.key === 'Escape' && !isAlert) {
                 e.preventDefault();
+                e.stopPropagation();
+                e.stopImmediatePropagation();
                 handleCancel();
             }
         };
@@ -4674,7 +4774,7 @@ function showCustomModal({
         cancelBtn.addEventListener('click', handleCancel);
         document.addEventListener('keydown', handleKeyDown, true);
         cabinetModalOpen = true;
-        background.forEach(element => { element.inert = true; });
+        syncOverlayInertState();
         setButtonStates();
         modal.style.display = 'flex';
         (inputElements[0]?.element ?? confirmBtn).focus();
@@ -4726,9 +4826,16 @@ function updateAdminStats() {
     if (statMachines) statMachines.textContent = formatNum(adminMachines.length || 0);
 }
 
-function showAdmin() {
-    if (currentRole !== 'admin') return;
+async function showAdmin() {
+    if (!(window.CabinetAdminVNext?.hasAdminConsoleAccess?.() ?? (currentRole === 'admin'))) return;
     activateShellScreen('admin', 'admin');
+    if (window.CabinetAdminVNext?.refreshRoleAndUi) {
+        const info = await window.CabinetAdminVNext.refreshRoleAndUi();
+        if (info.role === 'tester') {
+            loadAdminMachines();
+            return;
+        }
+    }
     loadAdminDashboard();
 }
 
@@ -4757,7 +4864,7 @@ async function loadAdminUsers(query = '') {
 
             row.innerHTML = `
                 <div style="display:flex;align-items:center;margin-right:8px;">
-                    <input type="checkbox" class="admin-user-checkbox" data-user-id="${user.userId}" style="width:16px;height:16px;cursor:pointer;">
+                    <input type="checkbox" class="admin-user-checkbox" data-user-id="${user.userId}" data-admin-write style="width:16px;height:16px;cursor:pointer;">
                 </div>
                 <div class="wallet-history-info" style="flex:1;">
                     <div class="wallet-history-type">
@@ -4770,12 +4877,12 @@ async function loadAdminUsers(query = '') {
                 </div>
                 <div class="admin-row-actions" style="display:flex;flex-direction:column;gap:4px;">
                     <div style="display:flex;gap:4px;">
-                        <button class="lobby-btn lobby-btn-sm" data-credit="${user.userId}">+CREDIT</button>
-                        <button class="lobby-btn lobby-btn-sm" data-debit="${user.userId}">-DEBIT</button>
+                        <button class="lobby-btn lobby-btn-sm" data-credit="${user.userId}" data-admin-write>+CREDIT</button>
+                        <button class="lobby-btn lobby-btn-sm" data-debit="${user.userId}" data-admin-write>-DEBIT</button>
                     </div>
                     <div style="display:flex;gap:4px;">
-                        <button class="lobby-btn lobby-btn-sm" data-role="${user.userId}" data-current-role="${user.role || 'Player'}">ROLE</button>
-                        <button class="lobby-btn lobby-btn-sm" data-assign-agent="${user.userId}">AGENT</button>
+                        <button class="lobby-btn lobby-btn-sm" data-role="${user.userId}" data-current-role="${user.role || 'Player'}" data-admin-write>ROLE</button>
+                        <button class="lobby-btn lobby-btn-sm" data-assign-agent="${user.userId}" data-admin-write>AGENT</button>
                         <button class="lobby-btn lobby-btn-sm" data-view-user="${user.userId}" style="background:#1565c0;">VIEW</button>
                     </div>
                 </div>
@@ -4792,6 +4899,7 @@ async function loadAdminUsers(query = '') {
         wrap.querySelectorAll('[data-assign-agent]').forEach(btn => btn.addEventListener('click', () => adminAssignSingleUserToAgent(btn.dataset.assignAgent)));
         wrap.querySelectorAll('[data-view-user]').forEach(btn => btn.addEventListener('click', () => adminViewPlayerDetail(btn.dataset.viewUser)));
         updateAdminStats();
+        window.CabinetAdminVNext?.applyRoleUi?.();
     } catch (e) {
         wrap.innerHTML = `<div class="wallet-history-empty">${escapeHtml(e.message)}</div>`;
     }
@@ -4880,7 +4988,7 @@ async function loadAdminAgents() {
                     <div class="wallet-history-date">CREATED ${formatTransactionDate(agent.createdUtc)}</div>
                 </div>
                 <div class="admin-row-actions">
-                    <button class="lobby-btn lobby-btn-sm" data-agent-credit="${agent.id}">+LOAD</button>
+                    <button class="lobby-btn lobby-btn-sm" data-agent-credit="${agent.id}" data-admin-write>+LOAD</button>
                     <button class="lobby-btn lobby-btn-sm" data-agent-view-users="${agent.id}">VIEW PLAYERS</button>
                 </div>
             `;
@@ -4889,6 +4997,7 @@ async function loadAdminAgents() {
         wrap.querySelectorAll('[data-agent-credit]').forEach(btn => btn.addEventListener('click', () => loadCreditForAgent(btn.dataset.agentCredit)));
         wrap.querySelectorAll('[data-agent-view-users]').forEach(btn => btn.addEventListener('click', () => viewAgentUsers(btn.dataset.agentViewUsers)));
         updateAdminStats();
+        window.CabinetAdminVNext?.applyRoleUi?.();
     } catch (e) {
         wrap.innerHTML = `<div class="wallet-history-empty">${escapeHtml(e.message)}</div>`;
     }
@@ -5002,7 +5111,7 @@ async function adminCreateUser() {
             { placeholder: 'USERNAME', value: '', validate: v => v && v.trim().length >= 3 && /^[a-zA-Z0-9_\-]+$/.test(v.trim()) ? null : 'Username required (3-30 chars, alphanumeric)' },
             { placeholder: 'PASSWORD', value: '', validate: v => v && v.length >= 6 ? null : 'Password required (min 6 chars)' },
             { placeholder: 'EMAIL (OPTIONAL)', value: '', validate: v => !v.trim() || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim()) ? null : 'Invalid email format' },
-            { placeholder: 'ROLE (Player / Agent / Admin)', value: 'Player', validate: v => ['Player', 'Agent', 'Admin'].includes(v.trim()) ? null : 'Role must be Player, Agent, or Admin' }
+            { placeholder: 'ROLE (Player / Agent / Admin / Auditor / Tester)', value: 'Player', validate: v => ['Player', 'Agent', 'Admin', 'Auditor', 'Tester'].includes(v.trim()) ? null : 'Role must be Player, Agent, Admin, Auditor, or Tester' }
         ],
         confirmText: 'CREATE',
         cancelText: 'CANCEL'
@@ -5219,10 +5328,10 @@ async function adminBulkAssignAgent() {
 async function adminSetUserRole(userId, currentRole) {
     const newRole = await customPrompt(
         'SET USER ROLE',
-        `Current role: ${currentRole}\nEnter new role (Player / Agent / Admin):`,
+        `Current role: ${currentRole}\nEnter new role (Player / Agent / Admin / Auditor / Tester):`,
         currentRole,
         false,
-        v => ['Player', 'Agent', 'Admin'].includes(v.trim()) ? null : 'Role must be Player, Agent, or Admin'
+        v => ['Player', 'Agent', 'Admin', 'Auditor', 'Tester'].includes(v.trim()) ? null : 'Role must be Player, Agent, Admin, Auditor, or Tester'
     );
     if (!newRole) return;
     try {
@@ -5264,6 +5373,7 @@ async function adminAssignSingleUserToAgent(userId) {
 async function loadAdminMachines() {
     const wrap = document.getElementById('admin-machines-list');
     if (!wrap) return;
+    window.CabinetAdminVNext?.loadAdminMachineOverview?.();
     wrap.innerHTML = '<div class="wallet-history-empty">LOADING MACHINES...</div>';
     try {
         adminMachines = await apiCall('GET', GAME_CONFIG.api.adminMachines);
@@ -5293,7 +5403,7 @@ async function loadAdminMachines() {
                     ${sessionsHtml}
                 </div>
                 <div class="admin-row-actions">
-                    <button class="lobby-btn lobby-btn-sm" data-reset-machine="${machine.machineId}">RESET</button>
+                    <button class="lobby-btn lobby-btn-sm" data-reset-machine="${machine.machineId}" data-admin-write>RESET</button>
                 </div>
             `;
             wrap.appendChild(row);
@@ -5310,6 +5420,7 @@ async function loadAdminMachines() {
             }
         }));
         updateAdminStats();
+        window.CabinetAdminVNext?.applyRoleUi?.();
     } catch (e) {
         wrap.innerHTML = `<div class="wallet-history-empty">${escapeHtml(e.message)}</div>`;
     }
@@ -5846,6 +5957,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     document.querySelectorAll('.admin-tab-btn').forEach(btn => {
         btn.addEventListener('click', () => {
             const targetTab = btn.dataset.tab;
+            if (window.CabinetAdminVNext && !window.CabinetAdminVNext.isTabAllowed(targetTab)) return;
             document.querySelectorAll('.admin-tab-btn').forEach(b => b.classList.remove('is-active'));
             document.querySelectorAll('.admin-tab-pane').forEach(p => {
                 p.classList.remove('is-active');
@@ -5865,6 +5977,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                         if (targetTab === 'agents') loadAdminAgents();
                         if (targetTab === 'machines') loadAdminMachines();
                         if (targetTab === 'audit') loadAdminAuditLog();
+                        if (targetTab === 'rounds') window.CabinetAdminVNext?.loadAdminRounds?.();
+                        if (targetTab === 'agent-tools') window.CabinetAdminVNext?.loadAdminAgentRegistry?.();
         });
     });
 
@@ -6005,5 +6119,28 @@ if (typeof document !== 'undefined') {
                 }
             })();
         }
+    });
+}
+function syncCabinetA11yHud(lastActionOverride) {
+    if (!window.CabinetA11yHud || typeof window.CabinetA11yHud.updateHud !== 'function') return;
+    const activeMachine = Array.isArray(machines) ? machines.find(m => m.id === machineId) : null;
+    const syncSnap = window.CabinetSyncState?.getState?.();
+    const offlineNow = !isOnline || (typeof navigator !== 'undefined' && navigator.onLine === false);
+    window.CabinetA11yHud.updateHud({
+        gameState,
+        syncState: offlineNow ? 'offline' : (syncSnap?.state || 'ready'),
+        syncBusy: Boolean(holdInputRecovery || window.doubleUpRecovery || (typeof _initializingCabinet !== 'undefined' && _initializingCabinet)),
+        commandBusy: Boolean(_cabinetCommandBusy || betRampRunning),
+        confirmed: !_cabinetCommandBusy && !readPendingCabinetCommand(),
+        machineId,
+        machineName: activeMachine?.name || '',
+        roundId,
+        balance,
+        currentBet,
+        reservedStake,
+        repeatStake,
+        winAmount,
+        stateVersion: clientStateVersion,
+        lastAction: lastActionOverride || undefined
     });
 }

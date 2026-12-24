@@ -325,6 +325,7 @@ body.menu-open::after {
     justify-content: flex-start;
     width: min(82vw, 320px);
     max-height: min(72vh, 520px);
+    overflow-y: auto;
     gap: 10px;
     padding: 16px 14px 18px;
     background: linear-gradient(180deg, rgba(34, 18, 6, 0.97) 0%, rgba(10, 6, 2, 0.99) 100%);
@@ -426,4 +427,13 @@ body.menu-open::after {
         flex: 0 0 auto;
         justify-content: flex-end;
     }
+}
+
+/* Milestone 6: admin console read-only role default */
+#admin-screen.admin-readonly [data-admin-write] {
+    display: none !important;
+}
+#admin-role-banner[data-read-only="true"] {
+    color: #ffe388 !important;
+    border-color: #9a7a2c !important;
 }
