@@ -5,6 +5,13 @@ export function checkSkills() {
     const base = '.agents/skills';
     const guide = 'docs/agent-guide/README.md';
     const index = readFileSync(guide, 'utf8');
+    const sharedInstructions = readFileSync('AGENTS.md', 'utf8');
+    for (const skill of ['lucky5-engineering-workflow', 'lucky5-release-evidence']) {
+        const skillReference = '.agents/skills/' + skill + '/SKILL.md';
+        if (!sharedInstructions.includes(skillReference)) {
+            throw new Error('AGENTS.md must route agents to ' + skillReference);
+        }
+    }
     const documents = ['README.md', 'AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.github/copilot-instructions.md',
         'docs/ONLINE_GAME_IMPLEMENTATION_PLAN.md', guide, 'docs/agent-guide/sources.md'];
     const skills = readdirSync(base, { withFileTypes: true }).filter(entry => entry.isDirectory());

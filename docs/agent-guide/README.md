@@ -4,6 +4,8 @@ Start with the symptom, choose a row below, and follow the links into the implem
 
 | Task | Skill |
 |---|---|
+| Every coding, debugging, review or handoff task | [Engineering workflow](../../.agents/skills/lucky5-engineering-workflow/SKILL.md) (always applied through `AGENTS.md`) |
+| CI failures, runner setup, release evidence, Docker or deployment health | [Release evidence](../../.agents/skills/lucky5-release-evidence/SKILL.md) |
 | Login works but BET, DEAL or DRAW stalls | [Cabinet wagers](../../.agents/skills/lucky5-cabinet-wagers/SKILL.md) |
 | A hand pays incorrectly or fails to enter double-up | [Round settlement](../../.agents/skills/lucky5-round-settlement/SKILL.md) |
 | A seat, input or displayed balance changes after reconnect | [Realtime recovery](../../.agents/skills/lucky5-realtime-recovery/SKILL.md) |

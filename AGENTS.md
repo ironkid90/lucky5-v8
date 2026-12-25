@@ -2,6 +2,10 @@
 
 From the repository root, run `node tools/agents/lucky5.mjs doctor` to inspect your setup. Follow the [quick start](README.md) and select a workflow from the [agent guide](docs/agent-guide/README.md). The [online engineering plan](docs/ONLINE_GAME_IMPLEMENTATION_PLAN.md) records product decisions, known failures, and milestone acceptance cases.
 
+## Shared skills for every agent
+
+For every coding, debugging, review or handoff task, read [.agents/skills/lucky5-engineering-workflow/SKILL.md](.agents/skills/lucky5-engineering-workflow/SKILL.md). Then load only the task-specific skill or skills linked from the agent guide. For CI, release, Docker, deployment or health checks, use [.agents/skills/lucky5-release-evidence/SKILL.md](.agents/skills/lucky5-release-evidence/SKILL.md). `CLAUDE.md`, `GEMINI.md` and `.github/copilot-instructions.md` route their agents through this shared file.
+
 - Trace a change from the actual cabinet or operator entry point to its server handler, storage write and returned snapshot. Preserve existing edits and compatibility contracts. Report the revision, command, result and remaining uncertainty.
 - Keep authoritative card, payout and special-card rules in the CleanRoom domain. The server owns credits, sessions, jackpots and realtime state. Build the whole solution after domain changes.
 - Preserve the portrait 9:16 cabinet, DOM cards, red DEAL, green BET, yellow HOLD, and mechanical pacing. Clamp the viewport with dynamic viewport height. Keep modal overlays at body level, close menus before opening prompts, and register new sound events in the audio module.

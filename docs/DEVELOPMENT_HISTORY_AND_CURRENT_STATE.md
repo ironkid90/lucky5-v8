@@ -1,8 +1,6 @@
-# Lucky5 v8: Comprehensive Development History, Architectural Decisions, and Technical State
+# Lucky5 v8: Development History and Technical Reference
 
-Welcome, Agent! This document is the definitive, fully curated global onboarding manual for the Lucky5 v8 project. It captures the complete development history, strategic pivots, design philosophies, past technical failures, key achievements, and the current software state.
-
-Read this document carefully before writing any code or proposing modifications. It preserves the hard-won lessons from multiple generations of development.
+This document records historical architecture decisions, failure modes and technical milestones. It is a reference for tasks that touch those areas. Start with the [agent guide](agent-guide/README.md) and read only the relevant sections here. Historical configurations and implementation descriptions may be out of date, so confirm current behavior in code, tests and the [online engineering plan](ONLINE_GAME_IMPLEMENTATION_PLAN.md).
 
 For current typography, control labels and the server-backed Lucky5 protection status, start with the [cabinet visual fidelity milestone](CABINET_VISUAL_FIDELITY.md). The [online verification guide](ONLINE_GAME_VERIFICATION.md) tracks the working player and operator paths and remaining release gates.
 
