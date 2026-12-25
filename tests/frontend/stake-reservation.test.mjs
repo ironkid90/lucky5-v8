@@ -26,9 +26,10 @@ function runtime() {
         holdInputRecovery: null, holdNeedsSnapshot: false, cabinetModalOpen: false, cabinetDeparturePending: false,
         takeScoreAnimating: false, isSpectatorMode: false,
         reservedStake: 0, reservationId: null, reservationExpiresUtc: null, currentBet: 0, lastPlayedStake: 0, repeatStake: 0,
-        balance: 200, walletBalance: 0, gameState: 'idle', currentHandRank: null,
+        balance: 200, walletBalance: 0, gameState: 'idle', currentHandRank: null, handsPlayed: 0,
         jackpotRankArmed: false, betRampRunning: false, _actionLock: false, jackpotDrainActive: false,
         machines: [{ id: 1, minBet: 100, maxBet: 200, betIncrement: 100 }], GAME_RULES: { betStep: 100 }, T: {},
+        HAND_DISPLAY: { Nothing: 'NO WIN' },
         machineJoined: true, holdIndexes: new Set(), duDealerCard: null,
         $$: () => [], requests: [], _isPresentationBusy: () => false,
         normalizeApiPayload: v => v,
@@ -36,11 +37,16 @@ function runtime() {
         parseCabinetNumber: (v, fallback = 0) => v == null ? fallback : Number(v),
         readCabinetField: (obj, ...keys) => keys.map(k => obj?.[k]).find(v => v !== undefined),
         showMessage: text => { c.message = text; },
+        flashWinCards: () => {},
+        resetDoubleUpAwardState: () => {},
+        hasCabinetStage: () => false,
+        CabinetClock: { delayMs: (_ms, callback) => callback() },
         syncMachineCreditsFromResponse: v => { if (v.machineCredits !== undefined) c.balance = Number(v.machineCredits); },
         buildRoundSnapshotFromCabinetSnapshot: s => s?.game_state === 'hold' ? { roundId: s.hand.round_id, cards: s.hand.cards, heldIndexes: [] } : null,
         restoreRoundFromSnapshot: r => { c.roundId = r.roundId; c.gameState = 'hold'; },
         refreshIdleMachineState: () => { c.gameState = 'idle'; },
         renderDealStage: (_cards, done) => { if (c.finishDealPresentation(c._dealPresentation)) done(); },
+        renderDrawStage: (_cards, _held, done) => { if (done) done(); },
         apiCall: async (_method, path, command) => { c.requests.push({ path, command }); return { accepted: true, snapshot: snapshot(c.clientStateVersion + 1, command.command_type === 'reserve_stake' ? command.payload.bet_amount : 0, ['deal', 'repeat_deal'].includes(command.command_type) ? 'hold' : 'idle') }; },
         fetchCabinetSnapshot: async () => c.latest || snapshot(c.clientStateVersion, c.reservedStake)
     };
@@ -51,7 +57,9 @@ function runtime() {
     vm.createContext(c);
     vm.runInContext(['syncStakeReservation', 'pendingCommandStorageKey', 'readPendingCabinetCommand', 'savePendingCabinetCommand', 'submitCabinetCommand',
         'recoverPendingCabinetCommand', 'applyCabinetSnapshot', 'receiveCabinetSnapshot', 'fetchAndRestoreFromSnapshot', 'applyFreshCabinetSnapshot',
-        'cabinetInputsLocked', 'needsHoldRecovery', 'cancelStakeReservation', 'doBet', 'finishDealPresentation', 'doDeal', 'leaveMachine'].map(declaration).join('\n'), c);
+        'cabinetInputsLocked', 'needsHoldRecovery', 'cancelStakeReservation', 'doBet', 'finishDealPresentation', 'doDeal', 'leaveMachine',
+        'playCabinetAction', 'syncWagerStateFromSnapshot', '_noteAppliedStateVersion',
+        'cashInMachine', 'cashOutMachine'].map(declaration).join('\n'), c);
     return c;
 }
 test('BET reserves server credits before DEAL and mirrors the server reservation', async () => {
@@ -181,10 +189,83 @@ test('idle DEAL repeats the confirmed stake without a reservation', async () => 
     assert.equal(c.gameState, 'hold');
 });
 
+test('a losing DRAW applies its returned idle snapshot so the next DEAL repeats without BET', async () => {
+    const c = runtime();
+    await c.doBet();
+    await c.doDeal();
+    assert.equal(c.gameState, 'hold');
+    assert.equal(c.repeatStake, 0);
+
+    const idleSnapshot = snapshot(7, 0, 'idle', 100, 100);
+    c.apiCall = async (_method, _path, command) => {
+        c.requests.push({ path: _path, command });
+        assert.equal(command.command_type, 'draw');
+        return {
+            accepted: true,
+            status: 'accepted',
+            state_version: 7,
+            snapshot: idleSnapshot,
+            action_result: {
+                cards: ['AS', 'KH', 'QC', 'JD', '9S'], handRank: 'Nothing', winAmount: 0,
+                doubleUpAvailable: false, walletBalanceAfterRound: 0, jackpotWon: 0
+            }
+        };
+    };
+    c.requests.length = 0;
+    await c.doDeal();
+    assert.equal(c.gameState, 'idle');
+    assert.equal(c.repeatStake, 100);
+    assert.equal(c.lastPlayedStake, 100);
+    assert.equal(c.requests.length, 1);
+    assert.equal(c.requests[0].command.command_type, 'draw');
+
+    c.apiCall = async (_method, _path, command) => {
+        c.requests.push({ path: _path, command });
+        return { accepted: true, snapshot: snapshot(8, 0, 'hold') };
+    };
+    await c.doDeal();
+    assert.equal(c.requests.at(-1).command.command_type, 'repeat_deal');
+    assert.equal(c.requests.at(-1).command.payload.bet_amount, 100);
+});
+
 test('a displayed stake that cannot be repeated does not send DEAL', async () => {
     const c = runtime();
     c.receiveCabinetSnapshot(snapshot(5, 0, 'idle', 200));
     await c.doDeal();
     assert.equal(c.currentBet, 200);
     assert.equal(c.requests.length, 0);
+});
+
+test('cash-in and cash-out adopt wager fields from their command snapshot even if a follow-up refresh fails', async () => {
+    const c = runtime();
+    c.repeatStake = 0;
+    c.balance = 0;
+    c.walletBalance = 1000;
+    c.fetchAndRestoreFromSnapshot = async () => { throw new Error('offline'); };
+    c.apiCall = async (_method, _path, command) => {
+        c.requests.push({ path: _path, command });
+        if (command.command_type === 'cash_in') {
+            return {
+                accepted: true, status: 'accepted', state_version: 5,
+                snapshot: snapshot(5, 0, 'idle', 100, 100),
+                action_result: { machineCredits: 200, walletBalance: 800 }
+            };
+        }
+        if (command.command_type === 'cash_out') {
+            const emptied = snapshot(6, 0, 'idle', 100, 0);
+            emptied.credits.machine_credits = 0;
+            return {
+                accepted: true, status: 'accepted', state_version: 6,
+                snapshot: emptied,
+                action_result: { machineCredits: 0, walletBalance: 1000 }
+            };
+        }
+        throw new Error(`Unexpected ${command.command_type}`);
+    };
+
+    await c.cashInMachine(200);
+    assert.equal(c.repeatStake, 100);
+    assert.equal(c.lastPlayedStake, 100);
+    await c.cashOutMachine();
+    assert.equal(c.repeatStake, 0);
 });

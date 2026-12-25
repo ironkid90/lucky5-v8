@@ -1391,22 +1391,24 @@ async function recoverHoldBeforeInput() {
 }
 
 async function cashInMachine(amount) {
-    const session = await playCabinetAction('cash_in', { amount });
+    const { result: session, snapshot } = await playCabinetAction('cash_in', { amount }, true);
     syncMachineCreditsFromResponse(session);
     syncMachineSessionState(session);
     walletBalance = session.walletBalance ?? walletBalance;
     updateLobbyBalance();
+    syncWagerStateFromSnapshot(snapshot);
     try { await fetchAndRestoreFromSnapshot(); } catch (_) {}
     return session;
 }
 
 async function cashOutMachine(signal) {
-    const session = await playCabinetAction('cash_out', {}, false, signal);
+    const { result: session, snapshot } = await playCabinetAction('cash_out', {}, true, signal);
     signal?.throwIfAborted();
     syncMachineCreditsFromResponse(session);
     syncMachineSessionState(session);
     walletBalance = session.walletBalance ?? walletBalance;
     updateLobbyBalance();
+    syncWagerStateFromSnapshot(snapshot);
     return session;
 }
 
@@ -1438,6 +1440,20 @@ function syncMachineCreditsFromResponse(source) {
 }
 
 // ── 5. STATE MACHINE ──────────────────────────────────────────────────
+// Round-ending command results carry the new repeat stake in their snapshot,
+// not in action_result. Apply those fields directly at the safe idle point so
+// consecutive DEAL does not depend on a best-effort SignalR push.
+function syncWagerStateFromSnapshot(snapshot) {
+    if (!snapshot) return false;
+    const credits = readCabinetField(snapshot, 'credits') || {};
+    lastPlayedStake = parseCabinetNumber(
+        readCabinetField(credits, 'lastPlayedStake', 'last_played_stake'), lastPlayedStake);
+    repeatStake = parseCabinetNumber(readCabinetField(credits, 'repeatStake', 'repeat_stake'));
+    syncStakeReservation(credits);
+    updateStakeDisplay();
+    return true;
+}
+
 function refreshIdleMachineState(messageText = null, type = 'win') {
     stopShuffle();
     hideDuInfo();
@@ -2883,10 +2899,10 @@ async function doDeal() {
         updateIdleOverlayVisibility();
 
         try {
-            const result = await playCabinetAction('draw', {
+            const { result, snapshot: drawSnapshot } = await playCabinetAction('draw', {
                 round_id: roundId,
                 hold_indexes: typeof getEffectiveHoldIndexes === 'function' ? getEffectiveHoldIndexes() : Array.from(holdIndexes)
-            });
+            }, true);
             if (!result || !Array.isArray(result.cards)) {
                 throw new Error(`Draw response missing cards (keys: ${Object.keys(result || {}).join(',')})`);
             }
@@ -3013,6 +3029,7 @@ async function doDeal() {
                     $$('.cab-hold').forEach(btn => btn.classList.remove('active'));
                     if (hasCabinetStage()) CabinetStage.clearAllHolds();
                     gameState = 'idle';
+                    syncWagerStateFromSnapshot(drawSnapshot);
                     setButtonStates();
                     updatePaytable();
                     updateWinAmountDisplay(0);
@@ -3407,6 +3424,7 @@ async function doDoubleUp(guess) {
                     if (duCallToken !== myToken) return;
                     syncMachineCreditsFromResponse(result);
                     await fetchMachineSession();
+                    syncWagerStateFromSnapshot(snapshot);
                     refreshIdleMachineState();
                     _actionLock = false;
                     duCallToken = null;
@@ -3483,6 +3501,7 @@ async function doDoubleUp(guess) {
                     updatePaytable();
                     CabinetClock.delayTicks(T.duLossHoldTicks || 90, () => {
                         if (duCallToken !== myToken) return;
+                        syncWagerStateFromSnapshot(snapshot);
                         exitDoubleUp();
                         _actionLock = false;
                         _flushDeferredServerSnapshot();
@@ -3494,6 +3513,7 @@ async function doDoubleUp(guess) {
                     updatePaytable();
                     CabinetClock.delayTicks(T.duLossHoldTicks || 90, () => {
                         if (duCallToken !== myToken) return;
+                        syncWagerStateFromSnapshot(snapshot);
                         exitDoubleUp();
                         _actionLock = false;
                         _flushDeferredServerSnapshot();
