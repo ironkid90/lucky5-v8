@@ -796,8 +796,7 @@ test.describe('TAKE SCORE departure', () => {
         { phase: 'before forwarding' },
         { phase: 'after commit' },
         { phase: 'during the credit drain' },
-        { phase: 'during the credit drain', wrappers: true },
-        { phase: 'during the session fetch', wrappers: true }
+        { phase: 'during the credit drain', wrappers: true }
     ]) {
         test(`${wrappers ? 'installed wrappers: ' : ''}leaves ${phase} without carrying state to the next cabinet`, async ({ page }) => {
             test.slow();
@@ -838,8 +837,7 @@ test.describe('TAKE SCORE departure', () => {
             expect(before.game_state).toBe('double_up');
             expect(Number(before.credits.pending_win_amount)).toBeGreaterThan(0);
             const duringDrain = phase === 'during the credit drain';
-            const duringSession = phase === 'during the session fetch';
-            const initialPending = !duringDrain && !duringSession;
+            const initialPending = !duringDrain;
             const wrapperNames = await page.evaluate(install => {
                 if (install) CabinetOrchestrator.install();
                 return Object.keys(CabinetOrchestrator.originals);
@@ -850,34 +848,10 @@ test.describe('TAKE SCORE departure', () => {
             const interceptionFinished = Promise.withResolvers();
             const requests = [];
             let heldRequest;
-            const sessionPath = '**/api/Game/machine/3/session';
-            const holdSession = async route => {
-                if (heldRequest) return route.continue();
-                const response = await route.fetch();
-                expect(response.ok()).toBe(true);
-                expect(Number((await response.json()).data.machineCredits)).toBe(0);
-                heldRequest = route.request();
-                try {
-                    const resume = await release.promise;
-                    if (resume && !heldRequest.failure()) await route.fulfill({ response });
-                } finally {
-                    interceptionFinished.resolve();
-                }
-            };
             const interceptCollection = async route => {
                 const request = route.request();
                 const command = request.postDataJSON();
                 requests.push(command);
-                if (duringSession && command.command_type === 'take_score') {
-                    const response = await route.fetch();
-                    const json = await response.json();
-                    expect(json.data.status).toBe('accepted');
-                    // Select the existing post-collection cash-out path. Collection and cash-out
-                    // still run through the local API with the normal simulated-credit rules.
-                    json.data.action_result.status = 'MachineClosed';
-                    await page.route(sessionPath, holdSession);
-                    return route.fulfill({ response, json });
-                }
                 if (duringDrain || command.command_type !== 'take_score' || heldRequest) return route.continue();
                 const committed = phase === 'after commit' ? await route.fetch() : null;
                 if (committed) expect((await committed.json()).data.status).toBe('accepted');
@@ -955,8 +929,7 @@ test.describe('TAKE SCORE departure', () => {
                 expect(await pendingScore()).toEqual(initialPending ? original : null);
                 await expect(score).toBeDisabled();
                 await expect(deal).toBeDisabled();
-                if (duringSession) expect(await page.evaluate(() => CabinetState.get().presentation.locked)).toBe(true);
-                else await expect(bet).toBeDisabled();
+                await expect(bet).toBeDisabled();
 
                 await leaveCabinet(initialPending);
                 await expect.poll(async () => ({ lobbyVisible: await lobby.isVisible(), pageErrors }))
@@ -980,14 +953,11 @@ test.describe('TAKE SCORE departure', () => {
                 await expect(page.locator('#paytable').getByRole('status')).toBeEmpty();
                 await expect(page.locator('#game-message')).toHaveText('CASH IN FROM MENU');
                 expect(await page.evaluate(() => CabinetState.get().presentation.locked)).toBe(false);
-                if (duringSession) {
-                    expect(requests).toEqual([original, expect.objectContaining({ command_type: 'cash_out', machine_id: 3 })]);
-                } else expect(requests).toEqual([original]);
+                expect(requests).toEqual([original]);
                 expect(await pendingScore()).toEqual(initialPending ? original : null);
             } finally {
                 release.resolve(false);
                 if (heldRequest) await interceptionFinished.promise;
-                if (duringSession) await page.unroute(sessionPath, holdSession);
                 await page.unroute(cabinetCommandPath, interceptCollection);
             }
 
@@ -1018,6 +988,63 @@ test.describe('TAKE SCORE departure', () => {
             expect(pageErrors).toEqual([]);
         });
     }
+
+    test('keeps machine-closing winnings in machine credits until the player explicitly cashes out', async ({ page }) => {
+        test.slow();
+        const fx = cabinetFixture(page, 3, 25000);
+        const { signIn, openMachine, readSnapshot, fundMachine, setHolds } = fx;
+        const pageErrors = [];
+        const commands = [];
+        page.on('pageerror', error => pageErrors.push(error.message));
+        page.on('request', req => {
+            if (req.method() === 'POST' && req.url().toLowerCase().endsWith('/api/game/cabinet/command')) {
+                commands.push(req.postDataJSON().command_type);
+            }
+        });
+        await page.route(/fonts\.google|fonts\.gstatic/i, route => route.abort());
+        await signIn();
+        await openMachine(3);
+        await fundMachine();
+        const deal = page.locator('#btn-deal');
+        await page.locator('#btn-bet').click();
+        await expect(deal).toBeEnabled({ timeout: 15000 });
+        await deal.click();
+        await expect.poll(async () => (await readSnapshot()).game_state).toBe('hold');
+        await expect(deal).toBeEnabled({ timeout: 15000 });
+        await setHolds((await readSnapshot()).hand.advised_holds);
+        await deal.click();
+        await expect(page.getByRole('button', { name: 'SWITCH', exact: true })).toBeEnabled({ timeout: 15000 });
+
+        // Deterministically exercise the MachineClosed branch without waiting for
+        // a real 40M credit balance on the fixture cabinet.
+        await page.route(cabinetCommandPath, async route => {
+            const command = route.request().postDataJSON();
+            if (command.command_type !== 'take_score') return route.continue();
+            const response = await route.fetch();
+            const json = await response.json();
+            if (json.data?.accepted) {
+                json.data.action_result.status = 'MachineClosed';
+                json.data.snapshot.session.is_machine_closed = true;
+                json.data.snapshot.session.can_cash_out = true;
+            }
+            await route.fulfill({ response, json });
+        });
+        const pendingBefore = Number((await readSnapshot()).credits.pending_win_amount);
+        await page.locator('#btn-take-score').click();
+        await expect(page.locator('#game-message')).toContainText(/MACHINE CLOSED/i, { timeout: 20000 });
+        await expect.poll(() => commands.filter(type => type === 'cash_out').length).toBe(0);
+        const after = await readSnapshot();
+        expect(Number(after.credits.machine_credits)).toBeGreaterThanOrEqual(pendingBefore);
+        expect(Number(after.credits.pending_win_amount)).toBe(0);
+        await expect(page.locator('#btn-bet')).toBeDisabled();
+        await expect(deal).toBeDisabled();
+        await page.locator('#btn-menu').click();
+        await expect(page.locator('#btn-cash-out')).toBeVisible();
+        expect(await page.evaluate(() => ({ machineSessionClosed, machineCanCashOut })))
+            .toEqual({ machineSessionClosed: true, machineCanCashOut: true });
+        expect(commands).not.toContain('cash_out');
+        expect(pageErrors).toEqual([]);
+    });
 });
 
 test.describe('Cabinet keyboard focus', () => {

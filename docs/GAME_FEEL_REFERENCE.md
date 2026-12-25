@@ -115,7 +115,7 @@ The clone at ai9poker.com is the closest existing playable reference for our tar
 - Win collection: animated credit drain from win display into credit counter — scales with amount (~1.5s at 500K, ~60s at 40M)
 - Losing card display: the losing challenger card is shown for ~1.5s before siphon begins — player always sees what beat them
 - Jackpot drain: freezes everything, jackpot counter drains over ~60s for 40M — player watches their winnings tick in
-- Auto-siphon on machine close: starts immediately, no player input needed — the machine handles it
+- Machine close: the winning credits animate into the machine credit meter; the player must then choose CASH OUT from the menu to move them to the wallet
 - No excessive pauses or modal dialogs — everything flows within the cabinet screen
 - All timing values are centralized in `game-config.js` GAME_CONFIG.timing — single source of truth
 

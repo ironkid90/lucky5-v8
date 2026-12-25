@@ -122,10 +122,10 @@ The machine can close from several events:
 3. **Take-Half** credits half to machine, pushing to/above 40M
 
 ### What Happens After Close
-- **Auto-siphon starts immediately.** The excess winnings automatically drain from the display into the credit counter. No player input needed.
+- **Winnings credit to the machine.** Base-game TAKE SCORE and terminal Double-Up wins credit the winning credits to the machine as usual; the cabinet does not transfer them to the wallet automatically.
 - **TAKE HALF is instant.** If the player presses TAKE HALF, half is credited immediately to machine credits (and may push further above 40M), the remaining half stays in DU.
-- **After siphon completes, auto cash-out.** The machine credits are transferred to the player's wallet automatically. Then the machine resets to idle.
-- **Exception:** If the player is still in DU when the machine closes, they can continue DU play. After each DU guess, if the result is MachineClosed, the auto-siphon runs.
+- **Manual CASH OUT is required.** Positive machine credits remain in the closed session and BET, DEAL and CASH IN stay disabled until the player explicitly selects CASH OUT from the menu. That moves the credits to the wallet and reopens the session.
+- **Double-Up close:** If a winning guess reaches the close threshold, the terminal win is credited to machine credits and the same manual CASH OUT rule applies.
 
 ### Theoretical Maximum from One Session
 A player starting near the limit can theoretically win up to **~3× the close threshold** in a single session:
@@ -134,7 +134,7 @@ A player starting near the limit can theoretically win up to **~3× the close th
 3. Take Half → ~39M credited instantly, ~39M remains in DU
 4. DU double again → ~78M total
 
-The auto-siphon handles draining all of this gradually.
+The credit animation shows the winning amount moving into machine credits; only the explicit CASH OUT action moves it to the wallet.
 
 ---
 
@@ -157,7 +157,7 @@ When a jackpot is won, the machine behaves like a mini close:
 3. **Duration scales with amount.** A 40M jackpot takes ~60 seconds to drain. This gives the player time to feel the weight of their win — watching millions tick into their credit balance, exactly like the mechanical counters on old machines.
 4. **After drain completes**, the 4 OF A KIND WINS BONUS banner pulses.
 5. **Then the DU page appears** (if the player has a positive win). The game transitions to the Double-Up screen.
-6. **If the jackpot pushed credits past 40M**, the machine closes and the full auto-siphon sequence begins (Section 5).
+6. **If the jackpot pushed credits past 40M**, the machine closes, the winnings remain in machine credits, and the player must explicitly CASH OUT (Section 5).
 
 ### Jackpot Accumulation
 - Jackpots accumulate from **every round** via contributions, regardless of outcome.
@@ -288,7 +288,7 @@ duration = Math.min(countUpMaxMs, Math.max(countUpMinMs, amount / 1_000_000 * 15
 - The **jackpot counter counts DOWN** (for jackpot wins)
 - The **message** shows "SIPHONING WINNINGS..." or "COLLECTING..."
 - **All buttons are disabled** during siphon
-- After siphon: credits are finalized, settle with server, cash out
+- After siphon: credits are finalized and settled to machine credits; closed machines wait for the player's explicit CASH OUT
 
 ### Ease Curve
 The drain uses ease-out cubic: `1 - (1 - progress)³`. This means:

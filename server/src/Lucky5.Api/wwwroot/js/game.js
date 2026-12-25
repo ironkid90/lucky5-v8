@@ -1446,10 +1446,16 @@ function syncMachineCreditsFromResponse(source) {
 function syncWagerStateFromSnapshot(snapshot) {
     if (!snapshot) return false;
     const credits = readCabinetField(snapshot, 'credits') || {};
+    const session = readCabinetField(snapshot, 'session') || {};
     lastPlayedStake = parseCabinetNumber(
         readCabinetField(credits, 'lastPlayedStake', 'last_played_stake'), lastPlayedStake);
     repeatStake = parseCabinetNumber(readCabinetField(credits, 'repeatStake', 'repeat_stake'));
     syncStakeReservation(credits);
+    syncMachineSessionState({
+        isMachineClosed: readCabinetField(session, 'isMachineClosed', 'is_machine_closed'),
+        canCashOut: readCabinetField(session, 'canCashOut', 'can_cash_out'),
+        cashOutThreshold: readCabinetField(credits, 'cashOutThreshold', 'cash_out_threshold')
+    });
     updateStakeDisplay();
     return true;
 }
@@ -2976,28 +2982,13 @@ async function doDeal() {
                         machineSessionClosed = Number(finalMachineCredits) >= activeMachineCloseThreshold();
                         if (gameState === 'win') {
                             if (isMachineClosedForUi()) {
-                                // Machine closed by this win — auto-siphon the winnings
-                                // into credits, then auto cash-out to wallet.
-                                showMessage('MACHINE CLOSED — SIPHONING WINNINGS...', 'win');
+                                // Machine closure is not an implicit player cash-out.
+                                // Keep the win outstanding for TAKE SCORE; the player
+                                // must then choose CASH OUT from the menu.
+                                syncWagerStateFromSnapshot(drawSnapshot);
                                 machineSessionClosed = true;
-                                const siphonAmount = winAmount;
-                                winAmount = 0;
-                                const preSiphonCredits = balance - siphonAmount;
-                                updateWinIndicator(siphonAmount);
-                                updateWinAmountDisplay(siphonAmount, getFourOfAKindSlotTag(handName));
-                                (async () => {
-                                    await animateDrainToCredits(siphonAmount, preSiphonCredits, handName);
-                                    balance = finalMachineCredits;
-                                    updateCredits();
-                                    syncMachineCreditsFromResponse(result);
-                                    try {
-                                        await cashOutMachine();
-                                        await fetchMachineSession();
-                                        refreshIdleMachineState('CASHED OUT — MACHINE READY', 'win');
-                                    } catch (_) {
-                                        showMessage(getMachineCloseMessage(), 'win');
-                                    }
-                                })();
+                                showMessage(getMachineCloseMessage('take-score'), 'win');
+                                setButtonStates();
                                 return;
                             }
                             if (roundDoubleUpAvailable) {
@@ -3456,13 +3447,8 @@ async function doDoubleUp(guess) {
                     balance = settledMachineCredits;
                     updateCredits();
                     syncMachineCreditsFromResponse(result);
-                    try {
-                        await cashOutMachine();
-                        await fetchMachineSession();
-                        refreshIdleMachineState('CASHED OUT — MACHINE READY', 'win');
-                    } catch (_) {
-                        showMessage(getMachineCloseMessage(), 'win');
-                    }
+                    syncWagerStateFromSnapshot(snapshot);
+                    refreshIdleMachineState();
                     _actionLock = false;
                     duCallToken = null;
                     _flushDeferredServerSnapshot();
@@ -3912,6 +3898,7 @@ async function mainTakeScore() {
         if (signal.aborted) return;
         // Apply the settled snapshot after the credit drain has finished.
         receiveCabinetSnapshot(snapshot);
+        syncWagerStateFromSnapshot(snapshot);
         stopShuffle();
         hideDuInfo();
         duSessionStarted = false;
@@ -3933,18 +3920,9 @@ async function mainTakeScore() {
         syncMachineCreditsFromResponse(result);
 
         if (result.status === 'MachineClosed') {
-            showMessage(getMachineCloseMessage('cashing-out'), 'win');
-            try {
-                action.request = cashOutMachine(signal);
-                await action.request;
-                if (signal.aborted) return;
-                action.request = fetchMachineSession(signal);
-                await action.request;
-                if (signal.aborted) return;
-                refreshIdleMachineState('CASHED OUT - MACHINE READY', 'win');
-            } catch (_) {
-                if (!signal.aborted) showMessage(getMachineCloseMessage(), 'win');
-            }
+            // Credits stay on the closed machine until the player explicitly
+            // chooses CASH OUT from the menu.
+            showMessage(getMachineCloseMessage(), 'win');
         }
     } catch (e) {
         if (signal.aborted) return;
