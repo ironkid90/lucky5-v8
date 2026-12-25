@@ -62,7 +62,8 @@ public static class Lucky5DoubleUpEngine
 		int machineCreditBaseline = 0,
 		Lucky5DoubleUpOptions? options = null,
 		int boardBetAmount = 0,
-		int? closeThreshold = null)
+		int? closeThreshold = null,
+		DoubleUpSteeringProfile? steering = null)
 	{
 		if (openingAmount <= 0)
 		{
@@ -100,7 +101,8 @@ public static class Lucky5DoubleUpEngine
 			LastBoardBonusAmount: 0,
 			BoardBonusTotal: 0,
 			LastResolvedBoardSlotIndex: 1,
-			BetAmount: boardBetAmount);
+			BetAmount: boardBetAmount,
+			Steering: steering);
 
 		return session;
 	}
@@ -189,12 +191,24 @@ public static class Lucky5DoubleUpEngine
 	        var challengerIndex = session.SwapActivePosition >= 0
 	            ? session.SwapActivePosition
 	            : session.DealerIndex + 1;
-	        if (challengerIndex >= session.Deck.Length)
-	        {
-	            // Deck exhausted — force a loss by treating the last card as the challenger
-	            // (player cannot win when dealer is the only card left)
-	            challengerIndex = session.DealerIndex;
-	        }
+		if (challengerIndex >= session.Deck.Length)
+		{
+			// Deck exhausted — force a loss by treating the last card as the challenger
+			// (player cannot win when dealer is the only card left)
+			challengerIndex = session.DealerIndex;
+		}
+
+		if (session.Steering is not null
+			&& session.SwapActivePosition < 0
+			&& session.DealerIndex + 1 < session.Deck.Length)
+		{
+			var steered = ApplyDoubleUpSteering(session, guess);
+			if (steered.Deck is not null)
+			{
+				session = session with { Deck = steered.Deck };
+				challengerIndex = steered.ChallengerIndex;
+			}
+		}
 
 		var challengerCard = session.Deck[challengerIndex];
 		var previousAmount = session.CurrentAmount;
@@ -424,6 +438,50 @@ public static class Lucky5DoubleUpEngine
 			BigSmallGuess.Small => challengerCard.Rank < dealerCard.Rank,
 			_ => throw new ArgumentOutOfRangeException(nameof(guess), guess, "Unsupported double-up guess.")
 		};
+	}
+
+	private static (CleanRoomCard[]? Deck, int ChallengerIndex) ApplyDoubleUpSteering(
+		Lucky5DoubleUpSession session, BigSmallGuess guess)
+	{
+		if (session.Steering is not { } steering || session.SwapActivePosition >= 0)
+		{
+			return (null, session.DealerIndex + 1);
+		}
+
+		var first = session.DealerIndex + 1;
+		if (first >= session.Deck.Length) return (null, first);
+
+		var forceWin = steering.ShouldForceWin(session.CurrentRoundIndex);
+		var nearMiss = steering.ShouldNearMiss(session.CurrentRoundIndex);
+		var matches = new List<int>();
+		var nearMatches = new List<int>();
+		for (var index = first; index < session.Deck.Length; index++)
+		{
+			var card = session.Deck[index];
+			var wins = IsWinningGuess(session.DealerCard, card, guess, session.Options);
+			if (wins != forceWin) continue;
+			matches.Add(index);
+			if (nearMiss && IsNearMissCard(session.DealerCard, card, wins)) nearMatches.Add(index);
+		}
+
+		var candidates = nearMatches.Count > 0 ? nearMatches : matches;
+		if (candidates.Count == 0) return (null, first);
+
+		var rng = new SplitMix64Rng(DeterministicSeed.Derive(
+			session.RoundSeedToken, "double-up-steering-pick", session.CurrentRoundIndex));
+		var chosen = candidates[rng.NextInt(candidates.Count)];
+		var deck = (CleanRoomCard[])session.Deck.Clone();
+		(deck[first], deck[chosen]) = (deck[chosen], deck[first]);
+		return (deck, first);
+	}
+
+	private static bool IsNearMissCard(CleanRoomCard dealer, CleanRoomCard challenger, bool wins)
+	{
+		// Automatic-win cards are not near misses.
+		if (challenger is { Rank: 5, Suit: 'S' } || challenger.Rank == 14) return false;
+		if (dealer.Rank == 14) return false;
+		if (!wins && challenger.Rank == dealer.Rank) return true; // tie: heartbreak loss
+		return Math.Abs(challenger.Rank - dealer.Rank) == 1;
 	}
 
 	private static int[] AppendPlayedDealerIndex(Lucky5DoubleUpSession session)

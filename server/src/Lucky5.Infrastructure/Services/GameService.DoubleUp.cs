@@ -140,13 +140,22 @@ public sealed partial class GameService
 		if ((round.VariantAtDeal ?? machine.GameId) == 1)
 		{
 			var ledger = await RequireMachineLedgerAsync(round.MachineId);
+			var policyState = BuildMachinePolicyState(ledger);
 			var playDeck = MachinePolicy.BuildDoubleUpPlayDeck(
 				FiveCardDrawEngine.BuildStandardDeck(),
 				round.RoundEntropySeed,
 				ledger.RoundsSinceLucky5Hit,
 				ledger.NetSinceLastClose,
 				round.PolicyMode,
-				BuildMachinePolicyState(ledger),
+				policyState,
+				startingAmount,
+				machineCreditBaseline);
+			var steering = MachinePolicy.BuildDoubleUpSteeringProfile(
+				round.RoundEntropySeed,
+				ledger.RoundsSinceLucky5Hit,
+				ledger.NetSinceLastClose,
+				round.PolicyMode,
+				policyState,
 				startingAmount,
 				machineCreditBaseline);
 
@@ -162,7 +171,8 @@ public sealed partial class GameService
 					MaxCreditLimit: Decimal.ToInt32(round.CloseThresholdAtDeal ?? machine.CloseThreshold),
 					AceCountsHiOrLo: specialRules.AceAutoWinsDoubleUp,
 					LuckyFiveArmsNoLose: specialRules.LuckyFiveSwitchArmsNoLose),
-				Decimal.ToInt32(round.BetAmount));
+				Decimal.ToInt32(round.BetAmount),
+				steering: steering);
 		}
 		else
 		{

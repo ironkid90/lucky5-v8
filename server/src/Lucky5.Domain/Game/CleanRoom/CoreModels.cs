@@ -257,6 +257,56 @@ public sealed record Lucky5DoubleUpOptions(
 	bool AceCountsHiOrLo = true,
 	bool LuckyFiveArmsNoLose = true);
 
+public enum DoubleUpBucket
+{
+	Hot,
+	Warm,
+	Neutral,
+	Cold,
+	Drain
+}
+
+/// <summary>
+/// Hidden machine-state steering settings for the live double-up layer. The bucket
+/// names and target win rates are internal operator tuning; the player sees only
+/// the normal dealer/challenger cards and their outcomes.
+/// </summary>
+public sealed record DoubleUpBucketSettings(
+	bool Enabled = true,
+	int NearMissBasisPoints = 6500,
+	int DrainWinBasisPoints = 2200,
+	int ColdWinBasisPoints = 3500,
+	int NeutralWinBasisPoints = 4800,
+	int WarmWinBasisPoints = 5800,
+	int HotWinBasisPoints = 7000,
+	decimal DrainThreshold = 0.60m,
+	decimal ColdThreshold = 0.25m,
+	decimal WarmThreshold = -0.25m,
+	decimal HotThreshold = -0.60m);
+
+/// <summary>
+/// Per-double-up steering plan selected from the machine's current RTP/exposure
+/// bucket. Step rolls use the same SHA-derived deterministic stream as the rest
+/// of the CleanRoom, and are never exposed in the public snapshot.
+/// </summary>
+public sealed record DoubleUpSteeringProfile(
+	DoubleUpBucket Bucket,
+	int WinBasisPoints,
+	int NearMissBasisPoints,
+	ulong EntropySeed)
+{
+	public bool ShouldForceWin(int step) => Roll("win", step, WinBasisPoints);
+	public bool ShouldNearMiss(int step) => Roll("near", step, NearMissBasisPoints);
+
+	private bool Roll(string purpose, int step, int basisPoints)
+	{
+		if (basisPoints <= 0) return false;
+		if (basisPoints >= 10_000) return true;
+		var rng = new SplitMix64Rng(DeterministicSeed.Derive(EntropySeed, $"double-up-bucket-{purpose}", step));
+		return rng.NextInt(10_000) < basisPoints;
+	}
+}
+
 public sealed record Lucky5DoubleUpSession(
 	ulong SeedRoot,
 	ulong RoundSeedToken,
@@ -281,7 +331,8 @@ public sealed record Lucky5DoubleUpSession(
 	int LastBoardBonusAmount = 0,
 	int BoardBonusTotal = 0,
 	int LastResolvedBoardSlotIndex = 1,
-	int BetAmount = 0) : IDoubleUpSession;
+	int BetAmount = 0,
+	DoubleUpSteeringProfile? Steering = null) : IDoubleUpSession;
 
 public sealed record Lucky5DoubleUpResolution(
 	BigSmallGuess Guess,
@@ -454,12 +505,19 @@ public sealed record EngineConfig(
 	// The admin dashboard must not present a tiny live sample as a measured RTP.
 	// This threshold only controls the confidence label; it does not change payouts,
 	// player-facing odds, or the RNG.
-	int MinimumObservedRtpSampleSize = 10_000
+	int MinimumObservedRtpSampleSize = 10_000,
+
+	// === Hidden Double-Up Bucket Steering ===
+	// Live double-up selects a machine-state bucket which sets the hidden desired
+	// win rate and near-miss frequency for that chain. Disabled in fixed-RNG
+	// benchmark paths; applies only to the live GameService double-up layer.
+	DoubleUpBucketSettings? DoubleUpBuckets = null
 )
 {
 	public static EngineConfig Default { get; } = new();
 
 	public Lucky5SpecialRules ResolvedSpecialRules => SpecialRules ?? new Lucky5SpecialRules();
+	public DoubleUpBucketSettings ResolvedDoubleUpBuckets => DoubleUpBuckets ?? new DoubleUpBucketSettings();
 
 	// Computed properties for convenience
 	public decimal TargetJackpotRtp => 0.0325m;

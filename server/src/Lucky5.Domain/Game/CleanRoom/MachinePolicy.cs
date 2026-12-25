@@ -460,18 +460,11 @@ public static class MachinePolicy
         EngineConfig? config = null)
     {
         var cfg = config ?? Cfg;
-        var pressure = ComputeDoubleUpDeckPressure(state, roundsSinceLucky5Hit, netSinceLastClose, roundPolicyMode, openingAmount, machineCreditBaseline, cfg);
-
-        var rng = new SplitMix64Rng(DeterministicSeed.Derive(entropySeed, "double-up-deck-pressure"));
-
-        // Deck anomaly: 15% chance per DU session to invert pressure.
-        // Creates surprise outcomes — sometimes the deck HELPS the player unexpectedly,
-        // sometimes it BURNS them when they expected it to be easy.
-        // This is the "close call" engine — the reason every DU round feels tense.
-        if (rng.NextUnit() < 0.15)
-        {
-            pressure = -pressure;
-        }
+        var resolved = ResolveDoubleUpPressure(
+            entropySeed, roundsSinceLucky5Hit, netSinceLastClose, roundPolicyMode,
+            state, openingAmount, machineCreditBaseline, cfg);
+        var pressure = resolved.Pressure;
+        var rng = resolved.Rng;
 
         if (Math.Abs(pressure) < 0.12m)
         {
@@ -481,6 +474,76 @@ public static class MachinePolicy
         return pressure > 0m
             ? BuildPressureDoubleUpDeck(standardDeck, pressure, roundsSinceLucky5Hit, rng, cfg)
             : BuildRecoveryDoubleUpDeck(standardDeck, -pressure, roundsSinceLucky5Hit, rng, cfg);
+    }
+
+    private static (decimal Pressure, SplitMix64Rng Rng) ResolveDoubleUpPressure(
+        ulong entropySeed,
+        int roundsSinceLucky5Hit,
+        decimal netSinceLastClose,
+        PolicyDistributionMode roundPolicyMode,
+        MachinePolicyState? state,
+        int openingAmount,
+        int machineCreditBaseline,
+        EngineConfig cfg)
+    {
+        var pressure = ComputeDoubleUpDeckPressure(
+            state, roundsSinceLucky5Hit, netSinceLastClose, roundPolicyMode,
+            openingAmount, machineCreditBaseline, cfg);
+        var rng = new SplitMix64Rng(DeterministicSeed.Derive(entropySeed, "double-up-deck-pressure"));
+
+        // Deck anomaly: 15% chance per DU session to invert pressure.
+        // Creates surprise outcomes — sometimes the machine helps the player,
+        // sometimes it burns them when they expected it to be easy.
+        if (rng.NextUnit() < 0.15)
+        {
+            pressure = -pressure;
+        }
+
+        return (pressure, rng);
+    }
+
+    /// <summary>
+    /// Selects the hidden live double-up bucket from the same effective pressure
+    /// used by the deck builder. The bucket sets the desired win rate and
+    /// near-miss frequency for the chain; it is not part of the public snapshot.
+    /// </summary>
+    public static DoubleUpSteeringProfile? BuildDoubleUpSteeringProfile(
+        ulong entropySeed,
+        int roundsSinceLucky5Hit,
+        decimal netSinceLastClose,
+        PolicyDistributionMode roundPolicyMode,
+        MachinePolicyState? state,
+        int openingAmount,
+        int machineCreditBaseline,
+        EngineConfig? config = null)
+    {
+        var cfg = config ?? Cfg;
+        var settings = cfg.ResolvedDoubleUpBuckets;
+        if (!settings.Enabled) return null;
+
+        var resolved = ResolveDoubleUpPressure(
+            entropySeed, roundsSinceLucky5Hit, netSinceLastClose, roundPolicyMode,
+            state, openingAmount, machineCreditBaseline, cfg);
+        var pressure = resolved.Pressure;
+        var bucket = pressure >= settings.DrainThreshold ? DoubleUpBucket.Drain
+            : pressure >= settings.ColdThreshold ? DoubleUpBucket.Cold
+            : pressure <= settings.HotThreshold ? DoubleUpBucket.Hot
+            : pressure <= settings.WarmThreshold ? DoubleUpBucket.Warm
+            : DoubleUpBucket.Neutral;
+        var winBasisPoints = bucket switch
+        {
+            DoubleUpBucket.Drain => settings.DrainWinBasisPoints,
+            DoubleUpBucket.Cold => settings.ColdWinBasisPoints,
+            DoubleUpBucket.Warm => settings.WarmWinBasisPoints,
+            DoubleUpBucket.Hot => settings.HotWinBasisPoints,
+            _ => settings.NeutralWinBasisPoints
+        };
+
+        return new DoubleUpSteeringProfile(
+            bucket,
+            Math.Clamp(winBasisPoints, 0, 10_000),
+            Math.Clamp(settings.NearMissBasisPoints, 0, 10_000),
+            entropySeed);
     }
 
     public static CleanRoomCard[] BuildDoubleUpPlayDeck(

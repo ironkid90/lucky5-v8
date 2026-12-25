@@ -178,6 +178,12 @@ After a base game win, the player sees:
 
 Pressing BIG or SMALL (or auto-enter after delay) starts the DU round.
 
+### Hidden Machine-State Bucket Steering
+- The live `GameService` double-up layer derives a hidden bucket from the machine's current RTP pressure, double-up RTP, close-threshold exposure and distribution mode: **Hot, Warm, Neutral, Cold or Drain**.
+- Each bucket configures a target player win rate (defaults 70%, 58%, 48%, 35% and 22%) and a near-miss frequency (default 65%). After BIG/SMALL is chosen, the engine selects a legal remaining deck card for that outcome and prefers a fabricated near-miss: an adjacent-rank card, or an equal-rank tie loss.
+- Automatic-win rules still take priority: an Ace dealer, an Ace challenger and the challenger 5♠ are never treated as fabricated near misses, and a protected 5♠ loss remains SafeFail.
+- The steering plan is server-side and is not exposed in the player snapshot. The fixed-RNG benchmark and disclosed profile remain unsteered; this controller is part of the live legacy cabinet policy only.
+
 ### DU Board Layout
 - 5 card slots displayed horizontally
 - Slot 1: The **dealer card** (revealed from the previous game's win)

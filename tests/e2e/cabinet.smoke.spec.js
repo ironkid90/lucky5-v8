@@ -1907,7 +1907,9 @@ test.describe('TAKE HALF on each double-up step', () => {
             challenger: guess.action_result.challengerCard.code, result: guess.action_result.status }));
         expect(guess.action_result.status).toBe('Win');
         expect(switchReceipt.action_result.dealerCard.code).toBe('4H');
-        expect(guess.action_result.challengerCard.code).toBe('8D');
+        // The live bucket steering may choose a different near-miss winner
+        // than the raw shuffled deck would have produced.
+        expect(guess.action_result.challengerCard.code).toMatch(/^[5-9TJQKA][CDHS]$/);
         expect(guess.snapshot.double_up.current_round_index).toBe(1);
         expect(guess.snapshot.credits.pending_win_amount).toBe('102');
         await expect(half).toBeDisabled();
