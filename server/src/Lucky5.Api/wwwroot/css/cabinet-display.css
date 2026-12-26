@@ -494,3 +494,42 @@ body.high-contrast #game-screen.active #game-message {
     color: #fff !important;
     background: #000 !important;
 }
+
+/* === Viewport-fit fixes (2026-12-26) === */
+/* Inner scroll offsets from focus were hiding the top of the cabinet
+   (credits and the RF/SF/4K paytable rows). Make these non-scroll containers. */
+#game-container,
+#cabinet-viewport {
+    overflow: hidden !important;
+    overflow: clip !important;
+    overscroll-behavior: none;
+}
+#cabinet-hopper {
+    bottom: 0 !important;
+}
+#game-screen.active #credit-stake-bar {
+    min-width: 0 !important;
+}
+#game-screen.active #credit-stake-bar :is(#credits, #stake-display) {
+    max-width: 100% !important;
+    min-width: 0 !important;
+    overflow: hidden !important;
+}
+#game-screen.active #credit-stake-bar :is(#credits, #stake-display) span {
+    display: block !important;
+    max-width: 100% !important;
+    white-space: nowrap !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+    font-size: clamp(12px, 3.75cqw, 26px) !important;
+}
+/* Use more of a wide desktop viewport while keeping the cabinet portrait. */
+@media (min-width: 900px) {
+    #cabinet-viewport {
+        width: min(96vw, 78dvh) !important;
+        max-width: none !important;
+        height: 100dvh !important;
+        max-height: 100dvh !important;
+        aspect-ratio: auto !important;
+    }
+}

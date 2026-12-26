@@ -723,6 +723,19 @@ function setMenuPanelOpen(isOpen) {
 }
 window.setMenuPanelOpen = setMenuPanelOpen;
 
+function resetCabinetScrollOffsets() {
+    for (const id of ['game-container', 'cabinet-viewport']) {
+        const el = document.getElementById(id);
+        if (!el) continue;
+        if (el.scrollTop !== 0) el.scrollTop = 0;
+        if (el.scrollLeft !== 0) el.scrollLeft = 0;
+    }
+}
+window.addEventListener('resize', resetCabinetScrollOffsets, { passive: true });
+document.addEventListener('focusin', () => {
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(resetCabinetScrollOffsets);
+}, true);
+
 function activateShellScreen(screenName, navTarget = screenName === 'game' ? null : screenName) {
     if (screenName === 'admin' && !(window.CabinetAdminVNext?.hasAdminConsoleAccess?.() ?? (currentRole === 'admin'))) {
         screenName = 'lobby';
@@ -731,6 +744,7 @@ function activateShellScreen(screenName, navTarget = screenName === 'game' ? nul
     setMenuPanelOpen(false);
     setActiveScreen(screenName);
     setLobbyNavActive(navTarget);
+    resetCabinetScrollOffsets();
 }
 
 function getMachineSessionPath(targetMachineId = machineId) {
@@ -5750,10 +5764,17 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     const authFailureMessage = (error, fallback) => {
         const status = Number(error?.status || error?.data?.status || 0);
-        if (status === 409) return 'That username is already in use.';
+        const serverMessage = String(error?.message || '').trim();
+        const isGenericMessage = !serverMessage || /^request failed/i.test(serverMessage);
+        if (status === 409) return isGenericMessage ? 'That username is already in use.' : serverMessage;
         if (status === 429) return 'Too many attempts. Please wait and try again.';
         if (status === 403) return 'Registration is unavailable on this service.';
-        if (status === 400) return 'The details could not be accepted. Check the code and try again.';
+        if (status === 400) {
+            return isGenericMessage
+                ? 'The details could not be accepted. Check the details and try again.'
+                : serverMessage;
+        }
+        if (status >= 500) return 'The service is temporarily unavailable. Please try again in a moment.';
         if (!navigator.onLine) return 'You appear to be offline. Check your connection and try again.';
         return fallback;
     };
@@ -5785,9 +5806,14 @@ document.addEventListener('DOMContentLoaded', async () => {
                     return;
                 }
                 pendingSignup = { username, password };
-                await doSignup(username, password);
+                const signup = await doSignup(username, password);
                 showOtpPanel(true);
-                if (authError) authError.textContent = 'Enter the confirmation code sent to your account.';
+                const previewCode = signup?.otp?.previewCode || signup?.otp?.PreviewCode || '';
+                if (authError) {
+                    authError.textContent = previewCode
+                        ? `TEST CONFIRMATION CODE: ${previewCode} — enter it below to finish.`
+                        : 'Enter the confirmation code sent to your account.';
+                }
                 setAuthBusy(false, 'SIGN UP');
             } catch (e) {
                 console.error('[Auth] Sign-up/login failed', e);
@@ -5823,8 +5849,13 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (!pendingSignup) return;
         setAuthBusy(true, 'RESENDING...');
         try {
-            await apiCall('POST', '/api/Auth/resend-otp', { username: pendingSignup.username });
-            if (authError) authError.textContent = 'A new confirmation code was requested.';
+            const resent = await apiCall('POST', '/api/Auth/resend-otp', { username: pendingSignup.username });
+            const previewCode = resent?.otp?.previewCode || resent?.otp?.PreviewCode || '';
+            if (authError) {
+                authError.textContent = previewCode
+                    ? `TEST CONFIRMATION CODE: ${previewCode} — enter it below to finish.`
+                    : 'A new confirmation code was requested.';
+            }
         } catch (e) {
             console.error('[Auth] OTP resend failed', e);
             if (authError) authError.textContent = authFailureMessage(e, 'Unable to resend the code right now.');
