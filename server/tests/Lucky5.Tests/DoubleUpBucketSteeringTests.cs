@@ -21,6 +21,12 @@ public static class DoubleUpBucketSteeringTests
             "Drain bucket should force a Big loss with a near-miss challenger",
             lossResolution.Outcome == Lucky5DoubleUpOutcome.Lose
                 && lossResolution.ChallengerCard.Rank is 7 or 8);
+        var swapped = Lucky5DoubleUpEngine.SwapChallenger(forcedLoss, 6);
+        var swappedResolution = Lucky5DoubleUpEngine.ResolveGuess(swapped, BigSmallGuess.Big);
+        Assert(failures,
+            "A swap position should not bypass the bucket outcome",
+            swappedResolution.Outcome == Lucky5DoubleUpOutcome.Lose
+                && swappedResolution.ChallengerCard.Rank is 7 or 8);
 
         var forcedWin = Lucky5DoubleUpEngine.CreateSessionFromDeck(
             seed, deck, openingAmount: 1000,
@@ -41,6 +47,46 @@ public static class DoubleUpBucketSteeringTests
             MachinePolicy.BuildDoubleUpSteeringProfile(
                 seed, 100, 0m, PolicyDistributionMode.Neutral, null, 5000, 0,
                 EngineConfig.Default with { DoubleUpBuckets = new DoubleUpBucketSettings(Enabled: false) }) is null);
+
+        var trapProfile = new DoubleUpSteeringProfile(
+            DoubleUpBucket.Hot, 10_000, 0, seed,
+            TrapAfterWins: 2, TrapPenaltyBasisPoints: 10_000,
+            TrapMaxPenaltyBasisPoints: 10_000, TrapCardBasisPoints: 10_000);
+        Assert(failures,
+            "Trap schedule should preserve early wins and force a later loss",
+            trapProfile.ShouldForceWin(1) && !trapProfile.ShouldForceWin(2)
+                && trapProfile.ShouldPreferTrapCard(2));
+        var trapSession = Lucky5DoubleUpEngine.CreateSessionFromDeck(
+            seed, deck, openingAmount: 1000, steering: trapProfile)
+            with { CurrentRoundIndex = 2 };
+        var trapBig = Lucky5DoubleUpEngine.ResolveGuess(trapSession, BigSmallGuess.Big);
+        var trapSmall = Lucky5DoubleUpEngine.ResolveGuess(trapSession, BigSmallGuess.Small);
+        Assert(failures,
+            "Post-win trap loss should prefer a losing 2 or King",
+            trapBig.Outcome == Lucky5DoubleUpOutcome.Lose && trapBig.ChallengerCard.Rank == 2
+                && trapSmall.Outcome == Lucky5DoubleUpOutcome.Lose && trapSmall.ChallengerCard.Rank == 13);
+
+        var extraFiveDeck = MachinePolicy.BuildDoubleUpPlayDeck(
+            FiveCardDrawEngine.BuildStandardDeck(), seed, 100, 0m,
+            PolicyDistributionMode.Neutral, null, 5000, 0);
+        var fiveSpades = extraFiveDeck.Count(card => card.Rank == 5 && card.Suit == 'S');
+        Assert(failures,
+            "Live double-up deck should contain extra 5♠ beyond the standard copy",
+            fiveSpades == 3);
+
+        var jitterConfig = EngineConfig.Default with
+        {
+            DoubleUpBuckets = new DoubleUpBucketSettings(BucketJitterBasisPoints: 10_000)
+        };
+        var bucketsSeen = Enumerable.Range(1, 24)
+            .Select(index => MachinePolicy.BuildDoubleUpSteeringProfile(
+                seed + (ulong)index, 100, 0m, PolicyDistributionMode.Neutral,
+                null, 5000, 0, jitterConfig)!.Bucket)
+            .Distinct()
+            .Count();
+        Assert(failures,
+            "Bucket jitter should vary the selected bucket across sessions",
+            bucketsSeen >= 2);
 
         var pressured = new MachinePolicyState
         {

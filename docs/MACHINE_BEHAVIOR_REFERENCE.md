@@ -181,6 +181,9 @@ Pressing BIG or SMALL (or auto-enter after delay) starts the DU round.
 ### Hidden Machine-State Bucket Steering
 - The live `GameService` double-up layer derives a hidden bucket from the machine's current RTP pressure, double-up RTP, close-threshold exposure and distribution mode: **Hot, Warm, Neutral, Cold or Drain**.
 - Each bucket configures a target player win rate (defaults 70%, 58%, 48%, 35% and 22%) and a near-miss frequency (default 65%). After BIG/SMALL is chosen, the engine selects a legal remaining deck card for that outcome and prefers a fabricated near-miss: an adjacent-rank card, or an equal-rank tie loss.
+- **Bucket jitter:** a 30% session roll shifts the selected bucket to an adjacent bucket so the hidden profile cannot be predicted from the visible machine state alone.
+- **Extra 5♠:** live double-up decks keep three 5♠ copies (the standard copy plus two injected copies), creating more Lucky-5 switches and automatic wins. Fixed benchmark decks remain standard.
+- **Post-win traps:** after three successful double-ups, each further guess carries a 10-percentage-point loss penalty that grows to 40 points. When the trap outcome is a loss and trap cards are available, the engine prefers a losing **2** or **King** as the trap card.
 - Automatic-win rules still take priority: an Ace dealer, an Ace challenger and the challenger 5♠ are never treated as fabricated near misses, and a protected 5♠ loss remains SafeFail.
 - The steering plan is server-side and is not exposed in the player snapshot. The fixed-RNG benchmark and disclosed profile remain unsteered; this controller is part of the live legacy cabinet policy only.
 

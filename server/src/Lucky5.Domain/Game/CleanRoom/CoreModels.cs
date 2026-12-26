@@ -282,7 +282,13 @@ public sealed record DoubleUpBucketSettings(
 	decimal DrainThreshold = 0.60m,
 	decimal ColdThreshold = 0.25m,
 	decimal WarmThreshold = -0.25m,
-	decimal HotThreshold = -0.60m);
+	decimal HotThreshold = -0.60m,
+	int BucketJitterBasisPoints = 3000,
+	int ExtraFiveSpades = 2,
+	int TrapAfterWins = 3,
+	int TrapPenaltyBasisPoints = 1000,
+	int TrapMaxPenaltyBasisPoints = 4000,
+	int TrapCardBasisPoints = 8500);
 
 /// <summary>
 /// Per-double-up steering plan selected from the machine's current RTP/exposure
@@ -293,10 +299,25 @@ public sealed record DoubleUpSteeringProfile(
 	DoubleUpBucket Bucket,
 	int WinBasisPoints,
 	int NearMissBasisPoints,
-	ulong EntropySeed)
+	ulong EntropySeed,
+	int TrapAfterWins = 3,
+	int TrapPenaltyBasisPoints = 1000,
+	int TrapMaxPenaltyBasisPoints = 4000,
+	int TrapCardBasisPoints = 8500)
 {
-	public bool ShouldForceWin(int step) => Roll("win", step, WinBasisPoints);
+	public bool ShouldForceWin(int step)
+	{
+		var penalty = 0;
+		if (step >= TrapAfterWins)
+		{
+			var trapSteps = step - TrapAfterWins + 1;
+			penalty = Math.Min(TrapMaxPenaltyBasisPoints, Math.Max(0, trapSteps * TrapPenaltyBasisPoints));
+		}
+		return Roll("win", step, Math.Max(0, WinBasisPoints - penalty));
+	}
 	public bool ShouldNearMiss(int step) => Roll("near", step, NearMissBasisPoints);
+	public bool ShouldPreferTrapCard(int step)
+		=> step >= TrapAfterWins && Roll("trap-card", step, TrapCardBasisPoints);
 
 	private bool Roll(string purpose, int step, int basisPoints)
 	{

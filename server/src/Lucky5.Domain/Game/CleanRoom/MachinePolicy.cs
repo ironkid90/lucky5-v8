@@ -530,6 +530,17 @@ public static class MachinePolicy
             : pressure <= settings.HotThreshold ? DoubleUpBucket.Hot
             : pressure <= settings.WarmThreshold ? DoubleUpBucket.Warm
             : DoubleUpBucket.Neutral;
+
+        // Bucket jitter: an adjacent bucket is chosen part of the time so the
+        // cabinet cannot be predicted from its displayed credit state alone.
+        var jitterRng = new SplitMix64Rng(DeterministicSeed.Derive(entropySeed, "double-up-bucket-jitter"));
+        var jitterRoll = jitterRng.NextInt(10_000);
+        if (jitterRoll < Math.Clamp(settings.BucketJitterBasisPoints, 0, 10_000))
+        {
+            var direction = jitterRng.NextInt(2) == 0 ? -1 : 1;
+            bucket = (DoubleUpBucket)Math.Clamp((int)bucket + direction, (int)DoubleUpBucket.Hot, (int)DoubleUpBucket.Drain);
+        }
+
         var winBasisPoints = bucket switch
         {
             DoubleUpBucket.Drain => settings.DrainWinBasisPoints,
@@ -543,7 +554,11 @@ public static class MachinePolicy
             bucket,
             Math.Clamp(winBasisPoints, 0, 10_000),
             Math.Clamp(settings.NearMissBasisPoints, 0, 10_000),
-            entropySeed);
+            entropySeed,
+            Math.Max(0, settings.TrapAfterWins),
+            Math.Clamp(settings.TrapPenaltyBasisPoints, 0, 10_000),
+            Math.Clamp(settings.TrapMaxPenaltyBasisPoints, 0, 10_000),
+            Math.Clamp(settings.TrapCardBasisPoints, 0, 10_000));
     }
 
     public static CleanRoomCard[] BuildDoubleUpPlayDeck(
@@ -569,8 +584,23 @@ public static class MachinePolicy
                 machineCreditBaseline,
                 cfg);
 
-            // AI9-Parity: Double-up remains adaptively bounded by deck composition (BuildDoubleUpDeck above),
-            // then uses server cryptographic per-round entropy for a full shuffle. No trap-sequences.
+            // Keep extra 5♠ copies in the live double-up deck for Lucky-5 moments.
+            var settings = cfg.ResolvedDoubleUpBuckets;
+            var targetFives = Math.Clamp(1 + settings.ExtraFiveSpades, 1, 4);
+            var fiveSpades = pressureDeck.Count(card => card.Rank == 5 && card.Suit == 'S');
+            if (fiveSpades < targetFives)
+            {
+                var augmented = pressureDeck.ToList();
+                while (fiveSpades < targetFives)
+                {
+                    augmented.Add(FiveOfSpades);
+                    fiveSpades++;
+                }
+                pressureDeck = augmented.ToArray();
+            }
+
+            // The live layer uses bucket steering plus the resulting shuffled deck;
+            // fixed-profile benchmark paths call CreateSessionFromDeck without Steering.
             return FiveCardDrawEngine.ShuffleDeck(entropySeed, "double-up", pressureDeck);
         }
 

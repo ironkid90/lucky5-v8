@@ -199,10 +199,10 @@ public static class Lucky5DoubleUpEngine
 		}
 
 		if (session.Steering is not null
-			&& session.SwapActivePosition < 0
-			&& session.DealerIndex + 1 < session.Deck.Length)
+			&& session.DealerIndex + 1 < session.Deck.Length
+			&& challengerIndex < session.Deck.Length)
 		{
-			var steered = ApplyDoubleUpSteering(session, guess);
+			var steered = ApplyDoubleUpSteering(session, guess, challengerIndex);
 			if (steered.Deck is not null)
 			{
 				session = session with { Deck = steered.Deck };
@@ -441,30 +441,36 @@ public static class Lucky5DoubleUpEngine
 	}
 
 	private static (CleanRoomCard[]? Deck, int ChallengerIndex) ApplyDoubleUpSteering(
-		Lucky5DoubleUpSession session, BigSmallGuess guess)
+		Lucky5DoubleUpSession session, BigSmallGuess guess, int targetIndex)
 	{
-		if (session.Steering is not { } steering || session.SwapActivePosition >= 0)
+		if (session.Steering is not { } steering)
 		{
-			return (null, session.DealerIndex + 1);
+			return (null, targetIndex);
 		}
 
-		var first = session.DealerIndex + 1;
-		if (first >= session.Deck.Length) return (null, first);
+		// A chosen swap position is steered too, so it cannot bypass the bucket.
+		var first = Math.Max(session.DealerIndex + 1, targetIndex);
+		if (first >= session.Deck.Length) return (null, targetIndex);
 
 		var forceWin = steering.ShouldForceWin(session.CurrentRoundIndex);
 		var nearMiss = steering.ShouldNearMiss(session.CurrentRoundIndex);
+		var trap = !forceWin && steering.ShouldPreferTrapCard(session.CurrentRoundIndex);
 		var matches = new List<int>();
 		var nearMatches = new List<int>();
+		var trapMatches = new List<int>();
 		for (var index = first; index < session.Deck.Length; index++)
 		{
 			var card = session.Deck[index];
 			var wins = IsWinningGuess(session.DealerCard, card, guess, session.Options);
 			if (wins != forceWin) continue;
 			matches.Add(index);
+			if (trap && card.Rank is 2 or 13) trapMatches.Add(index);
 			if (nearMiss && IsNearMissCard(session.DealerCard, card, wins)) nearMatches.Add(index);
 		}
 
-		var candidates = nearMatches.Count > 0 ? nearMatches : matches;
+		var candidates = trap && trapMatches.Count > 0 ? trapMatches
+			: nearMatches.Count > 0 ? nearMatches
+			: matches;
 		if (candidates.Count == 0) return (null, first);
 
 		var rng = new SplitMix64Rng(DeterministicSeed.Derive(
