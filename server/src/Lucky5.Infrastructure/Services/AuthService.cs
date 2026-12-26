@@ -1,12 +1,15 @@
 namespace Lucky5.Infrastructure.Services;
 
 using System.Security.Cryptography;
+using System.Text.RegularExpressions;
 using Lucky5.Application.Contracts;
 using Lucky5.Application.Dtos;
 using Lucky5.Application.Requests;
 using Lucky5.Domain.Entities;
 using Lucky5.Application.Interfaces;
 using Lucky5.Infrastructure.Data.Repositories;
+
+public sealed class DuplicateAccountException(string message) : InvalidOperationException(message);
 
 public sealed class AuthService(InMemoryDataStore store, ITokenService tokenService, IDataStore? persistence = null) : IAuthService
 {
@@ -30,8 +33,9 @@ public sealed class AuthService(InMemoryDataStore store, ITokenService tokenServ
 
     public async Task<(MemberProfileDto Profile, PendingOtpChallengeDto Challenge)> SignupAsync(SignupRequest request, CancellationToken cancellationToken)
     {
+        var normalizedRequest = ValidateSignupRequest(request);
         var challenge = CreateOtpChallenge();
-        var profile = await CreateProfileAsync(request with { AgentId = null }, "player", challenge, cancellationToken);
+        var profile = await CreateProfileAsync(normalizedRequest with { AgentId = null }, "player", challenge, cancellationToken);
         return (profile, challenge);
     }
 
@@ -42,7 +46,11 @@ public sealed class AuthService(InMemoryDataStore store, ITokenService tokenServ
         => accounts.ExecuteAtomicallyAsync(async () =>
         {
             if (await accounts.GetUserByUsernameAsync(request.Username) is not null)
-                throw new InvalidOperationException("Username already exists");
+                throw new DuplicateAccountException("That username is already taken. Please choose another.");
+            if (!string.IsNullOrWhiteSpace(request.Email)
+                && (await accounts.ListUsersAsync()).Any(user =>
+                    string.Equals(user.Email, request.Email.Trim(), StringComparison.OrdinalIgnoreCase)))
+                throw new DuplicateAccountException("An account with that email already exists.");
             var user = new User
             {
                 Username = request.Username,
@@ -68,6 +76,27 @@ public sealed class AuthService(InMemoryDataStore store, ITokenService tokenServ
             await accounts.CreateProfileAsync(profile);
             return ToDto(profile, role);
         }, ct);
+
+    private static SignupRequest ValidateSignupRequest(SignupRequest request)
+    {
+        var username = (request.Username ?? string.Empty).Trim();
+        if (username.Length == 0)
+            throw new ArgumentException("Username is required.");
+        if (username.Length is < 3 or > 32 || !Regex.IsMatch(username, @"^[A-Za-z0-9_.-]+$"))
+            throw new ArgumentException("Username must be 3-32 characters and use only letters, numbers, dots, underscores or hyphens.");
+        if (string.IsNullOrEmpty(request.Password))
+            throw new ArgumentException("Password is required.");
+        if (request.Password.Length is < 8 or > 128
+            || !Regex.IsMatch(request.Password, "[A-Za-z]")
+            || !Regex.IsMatch(request.Password, "[0-9]"))
+            throw new ArgumentException("Password must be 8-128 characters and include at least one letter and one number.");
+        if (string.IsNullOrWhiteSpace(request.PhoneNumber))
+            throw new ArgumentException("Phone number is required.");
+        var email = (request.Email ?? string.Empty).Trim();
+        if (email.Length > 0 && !Regex.IsMatch(email, @"^[^@\s]+@[^@\s]+\.[^@\s]+$"))
+            throw new ArgumentException("Enter a valid email address.");
+        return request with { Username = username, Email = email, PhoneNumber = request.PhoneNumber.Trim() };
+    }
 
     public async Task<bool> VerifyOtpAsync(VerifyOtpRequest request, CancellationToken cancellationToken)
     {
