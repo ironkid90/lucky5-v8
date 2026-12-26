@@ -288,7 +288,20 @@ public sealed record DoubleUpBucketSettings(
 	int TrapAfterWins = 3,
 	int TrapPenaltyBasisPoints = 1000,
 	int TrapMaxPenaltyBasisPoints = 4000,
-	int TrapCardBasisPoints = 8500);
+	int TrapCardBasisPoints = 8500,
+	// Smart-accountant feedback: win rate rises when the machine's smoothed RTP
+	// is below target and falls when it is above target.
+	int RtpResponsivenessBasisPoints = 7000,
+	int WinRateNoiseBasisPoints = 600,
+	int MinimumWinBasisPoints = 500,
+	int MaximumWinBasisPoints = 9500,
+	// Trap timing and strength also respond to the smoothed RTP gap.
+	int MinTrapAfterWins = 1,
+	int MaxTrapAfterWins = 8,
+	int TrapTimingBasisPoints = 2000,
+	int TrapPenaltyResponsivenessBasisPoints = 10000,
+	// A qualifying guess arms the trap only this often, so it is not a fixed loss.
+	int TrapActivationBasisPoints = 7500);
 
 /// <summary>
 /// Per-double-up steering plan selected from the machine's current RTP/exposure
@@ -303,12 +316,16 @@ public sealed record DoubleUpSteeringProfile(
 	int TrapAfterWins = 3,
 	int TrapPenaltyBasisPoints = 1000,
 	int TrapMaxPenaltyBasisPoints = 4000,
-	int TrapCardBasisPoints = 8500)
+	int TrapCardBasisPoints = 8500,
+	int TrapActivationBasisPoints = 10_000)
 {
+	private bool TrapArmed(int step)
+		=> step >= TrapAfterWins && Roll("trap-active", step, TrapActivationBasisPoints);
+
 	public bool ShouldForceWin(int step)
 	{
 		var penalty = 0;
-		if (step >= TrapAfterWins)
+		if (TrapArmed(step))
 		{
 			var trapSteps = step - TrapAfterWins + 1;
 			penalty = Math.Min(TrapMaxPenaltyBasisPoints, Math.Max(0, trapSteps * TrapPenaltyBasisPoints));
@@ -317,7 +334,7 @@ public sealed record DoubleUpSteeringProfile(
 	}
 	public bool ShouldNearMiss(int step) => Roll("near", step, NearMissBasisPoints);
 	public bool ShouldPreferTrapCard(int step)
-		=> step >= TrapAfterWins && Roll("trap-card", step, TrapCardBasisPoints);
+		=> TrapArmed(step) && Roll("trap-card", step, TrapCardBasisPoints);
 
 	private bool Roll(string purpose, int step, int basisPoints)
 	{
@@ -393,16 +410,18 @@ public sealed record EngineConfig(
 	// TargetDoubleUpRtp raised to 0.22 to reflect ace auto-win + optimal BIG/SMALL reality.
 	// This prevents the controller from over-suppressing base payouts.
 	//
-	// MinimumObservedBaseRtp = the un-scaled base game EV for the Lebanese paytable (~1.50).
+	// MinimumObservedBaseRtp = the measured un-scaled base game EV for the
+	// Lebanese paytable (~0.90, Phase A audit). It anchors the equilibrium
+	// scale so the smart accountant can actually reach the configured target.
 	// This is used as the denominator in the equilibrium scale formula:
 	//   equilibriumScale = targetBaseRtp / MinimumObservedBaseRtp
 	// The controller always uses this floor (since observed base RTP is scaled and thus lower),
 	// giving a constant equilibrium scale that the correction term fine-tunes.
 	decimal TargetRtp = 0.80m,
 	decimal TargetDoubleUpRtp = 0.3500m,
-	decimal MinimumObservedBaseRtp = 1.5000m,
+	decimal MinimumObservedBaseRtp = 0.9000m,
 	decimal DefaultPayoutScale = 1.25m,
-		decimal MinPayoutScale = 0.25m,
+		decimal MinPayoutScale = 0.05m,
 			decimal MaxPayoutScale = 2.15m,
 	int WarmupRounds = 40,
 	int ConvergenceHorizon = 400,

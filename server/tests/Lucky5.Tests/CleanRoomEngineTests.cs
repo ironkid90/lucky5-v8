@@ -175,7 +175,8 @@ public static class CleanRoomEngineTests
 		Assert(failures, "Approved RTP target should default to the current tuned baseline", defaultConfig.TargetRtp == 0.80m);
 		Assert(failures, "Machine policy state should inherit the approved RTP target by default", new MachinePolicyState().TargetRtp == defaultConfig.TargetRtp);
 		Assert(failures, "Approved close threshold should default to 40,000,000", defaultConfig.CloseThreshold == 40_000_000m);
-		Assert(failures, "Approved payout-scale defaults should match the v8 tuned architecture", defaultConfig.DefaultPayoutScale == 1.25m && defaultConfig.MinPayoutScale == 0.25m && defaultConfig.MaxPayoutScale == 2.15m);
+		Assert(failures, "Approved payout-scale defaults should match the accountant-calibrated architecture", defaultConfig.DefaultPayoutScale == 1.25m && defaultConfig.MinPayoutScale == 0.05m && defaultConfig.MaxPayoutScale == 2.15m);
+		Assert(failures, "Base-game EV anchor should use the measured unscaled base RTP", defaultConfig.MinimumObservedBaseRtp == 0.90m);
 
 		var defaultCloseSession = Lucky5DoubleUpEngine.CreateSessionFromDeck(
 			seedRoot: seed,
@@ -259,6 +260,22 @@ public static class CleanRoomEngineTests
 				&& equilibriumScale.SmallScale <= equilibriumScale.MediumScale
 				&& equilibriumScale.MediumScale <= equilibriumScale.BigScale);
 
+		var freshMachineBasePolicy = MachinePolicy.ResolvePolicy(
+			new MachinePolicyState
+			{
+				CreditsIn = 1_000_000m,
+				CreditsOut = 380_000m,
+				BaseCreditsOut = 380_000m,
+				TargetRtp = defaultConfig.TargetRtp,
+				RoundCount = 1
+			},
+			seed);
+		var expectedFreshBaseScale = defaultConfig.TargetScaledBaseRtp / defaultConfig.MinimumObservedBaseRtp;
+		Assert(
+			failures,
+			"Fresh machine has too little history for the accountant, so the configured jackpot and double-up budgets still apply",
+			Math.Abs(freshMachineBasePolicy.Telemetry.BaseScale - expectedFreshBaseScale) < 0.0001m);
+
 		var zeroJackpotBasePolicy = MachinePolicy.ResolvePolicy(
 			new MachinePolicyState
 			{
@@ -269,10 +286,12 @@ public static class CleanRoomEngineTests
 				RoundCount = defaultConfig.ConvergenceHorizon
 			},
 			seed);
-		var expectedBaseScale = defaultConfig.TargetScaledBaseRtp / defaultConfig.MinimumObservedBaseRtp;
+		// A collect-only machine with a full history and zero jackpot/double-up
+		// payouts leaves the entire target budget to the base game.
+		var expectedBaseScale = defaultConfig.TargetRtp / defaultConfig.MinimumObservedBaseRtp;
 		Assert(
 			failures,
-			"Base payout scale should reserve the configured jackpot RTP budget even before a fresh machine has seen jackpot wins.",
+			"Smart accountant should give a collect-only machine the realized zero-jackpot/zero-double-up budget.",
 			Math.Abs(zeroJackpotBasePolicy.Telemetry.BaseScale - expectedBaseScale) < 0.0001m);
 
 		var hotDoubleUpBasePolicy = MachinePolicy.ResolvePolicy(
@@ -286,10 +305,10 @@ public static class CleanRoomEngineTests
 				RoundCount = defaultConfig.ConvergenceHorizon
 			},
 			seed);
-		var expectedHotDoubleUpBaseScale = (defaultConfig.TargetRtp - defaultConfig.TargetJackpotRtp - defaultConfig.TargetDoubleUpRtp) / defaultConfig.MinimumObservedBaseRtp;
+		var expectedHotDoubleUpBaseScale = (defaultConfig.TargetRtp - 0.150m - 0m) / defaultConfig.MinimumObservedBaseRtp;
 		Assert(
 			failures,
-			"Base payout scale should reserve observed double-up RTP when that layer runs above its target.",
+			"Smart accountant should budget base payouts from the machine's realized double-up RTP.",
 			Math.Abs(hotDoubleUpBasePolicy.Telemetry.BaseScale - expectedHotDoubleUpBaseScale) < 0.0001m);
 
 		var earlyOutlierState = new MachinePolicyState

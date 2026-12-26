@@ -96,11 +96,46 @@ public static class DoubleUpBucketSteeringTests
         };
         var profile = MachinePolicy.BuildDoubleUpSteeringProfile(
             seed, 100, 0m, PolicyDistributionMode.Neutral, pressured, 5000, 0);
+        var settings = EngineConfig.Default.ResolvedDoubleUpBuckets;
         Assert(failures,
-            "Running-hot machine should receive a non-null hidden steering bucket",
+            "Running-hot machine should tighten its dynamic win basis toward the floor",
             profile is not null
-                && profile.WinBasisPoints is 2200 or 3500 or 4800 or 5800 or 7000
+                && profile.WinBasisPoints <= settings.MinimumWinBasisPoints + settings.WinRateNoiseBasisPoints
                 && profile.NearMissBasisPoints == 6500);
+
+        // Under-paid machine becomes more generous; over-paid machine tightens
+        // and arms traps earlier and harder.
+        var underPaid = new MachinePolicyState
+        {
+            RoundCount = 500, CreditsIn = 1_000_000m, CreditsOut = 400_000m,
+            BaseCreditsOut = 300_000m, JackpotCreditsOut = 50_000m, DoubleUpCreditsOut = 50_000m,
+            TargetRtp = 0.8m, NetSinceLastClose = 0m
+        };
+        var overPaid = new MachinePolicyState
+        {
+            RoundCount = 500, CreditsIn = 1_000_000m, CreditsOut = 1_200_000m,
+            BaseCreditsOut = 500_000m, JackpotCreditsOut = 400_000m, DoubleUpCreditsOut = 300_000m,
+            TargetRtp = 0.8m, NetSinceLastClose = 0m
+        };
+        var underProfile = MachinePolicy.BuildDoubleUpSteeringProfile(
+            seed, 20, 0m, PolicyDistributionMode.Neutral, underPaid, 5000, 0);
+        var overProfile = MachinePolicy.BuildDoubleUpSteeringProfile(
+            seed, 20, 0m, PolicyDistributionMode.Neutral, overPaid, 5000, 0);
+        Assert(failures,
+            "Smart accountant should make an under-RTP machine more generous and an over-RTP machine harsher",
+            underProfile is not null && overProfile is not null
+                && underProfile.WinBasisPoints > overProfile.WinBasisPoints
+                && underProfile.TrapAfterWins > overProfile.TrapAfterWins
+                && underProfile.TrapPenaltyBasisPoints < overProfile.TrapPenaltyBasisPoints
+                && underProfile.TrapActivationBasisPoints < overProfile.TrapActivationBasisPoints);
+
+        var inactiveTrap = new DoubleUpSteeringProfile(
+            DoubleUpBucket.Hot, 10_000, 0, seed,
+            TrapAfterWins: 2, TrapPenaltyBasisPoints: 10_000,
+            TrapMaxPenaltyBasisPoints: 10_000, TrapActivationBasisPoints: 0);
+        Assert(failures,
+            "A trap that is not armed should not reduce the win basis",
+            inactiveTrap.ShouldForceWin(2) && !inactiveTrap.ShouldPreferTrapCard(2));
 
         return Task.CompletedTask;
     }

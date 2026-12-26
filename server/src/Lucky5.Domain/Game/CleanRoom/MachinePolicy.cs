@@ -298,9 +298,22 @@ public static class MachinePolicy
     private static decimal ComputeTargetBaseRtp(MachinePolicyState state, EngineConfig cfg)
     {
         var targetRtp = state.TargetRtp == 0m ? cfg.TargetRtp : state.TargetRtp;
-        var effectiveJackpotRtp = Math.Max(state.JackpotRtp, cfg.TargetJackpotRtp);
-        var effectiveDoubleUpRtp = Math.Max(state.DoubleUpRtp, cfg.TargetDoubleUpRtp);
-        return Math.Max(0.10m, targetRtp - effectiveDoubleUpRtp - effectiveJackpotRtp);
+        // Smart accountant: once the machine has a representative history,
+        // budget base payouts from what this machine actually pays on jackpots
+        // and double-up. A collect-only player therefore leaves the base game
+        // the whole remaining budget instead of a static double-up reserve.
+        var minSamples = Math.Max(1, cfg.RtpMinSamplesForControl);
+        var window = Math.Max(minSamples, cfg.RtpSmoothingWindow);
+        var blend = state.RoundCount < minSamples || state.CreditsIn <= 0m
+            ? 0m
+            : window <= minSamples
+                ? 1m
+                : Math.Clamp((state.RoundCount - minSamples + 1m) / (window - minSamples + 1m), 0m, 1m);
+        var observedJackpotRtp = state.CreditsIn > 0m ? state.JackpotRtp : cfg.TargetJackpotRtp;
+        var observedDoubleUpRtp = state.CreditsIn > 0m ? state.DoubleUpRtp : cfg.TargetDoubleUpRtp;
+        var effectiveJackpotRtp = cfg.TargetJackpotRtp + ((observedJackpotRtp - cfg.TargetJackpotRtp) * blend);
+        var effectiveDoubleUpRtp = cfg.TargetDoubleUpRtp + ((observedDoubleUpRtp - cfg.TargetDoubleUpRtp) * blend);
+        return Math.Max(0.02m, targetRtp - effectiveDoubleUpRtp - effectiveJackpotRtp);
     }
 
     private static decimal ComputeCorrectionGainAdjustment(MachinePolicyState state, EngineConfig cfg)
@@ -550,15 +563,56 @@ public static class MachinePolicy
             _ => settings.NeutralWinBasisPoints
         };
 
+        // Smart accountant: once the machine has enough play history, target
+        // the actual machine-level RTP gap rather than a static bucket table.
+        // A machine that paid too little becomes more generous; one that paid
+        // too much tightens and arms traps earlier and harder.
+        var trapAfterWins = Math.Max(0, settings.TrapAfterWins);
+        var trapPenalty = Math.Clamp(settings.TrapPenaltyBasisPoints, 0, 10_000);
+        var trapMaxPenalty = Math.Clamp(settings.TrapMaxPenaltyBasisPoints, 0, 10_000);
+        var trapCard = Math.Clamp(settings.TrapCardBasisPoints, 0, 10_000);
+        var trapActivation = Math.Clamp(settings.TrapActivationBasisPoints, 0, 10_000);
+        if (state is not null && state.RoundCount >= Math.Max(1, cfg.RtpMinSamplesForControl) && state.CreditsIn > 0m)
+        {
+            var targetRtp = state.TargetRtp > 0m ? state.TargetRtp : cfg.TargetRtp;
+            var smoothedRtp = state.ComputeSmoothedObservedRtp(cfg);
+            var rtpGap = targetRtp - smoothedRtp; // positive: machine under-paid
+            var overpaid = smoothedRtp - targetRtp;
+            winBasisPoints += (int)Math.Round(rtpGap * settings.RtpResponsivenessBasisPoints);
+
+            var timingShift = (int)Math.Round(overpaid * settings.TrapTimingBasisPoints);
+            trapAfterWins = Math.Clamp(
+                settings.TrapAfterWins - timingShift,
+                settings.MinTrapAfterWins,
+                Math.Max(settings.MinTrapAfterWins, settings.MaxTrapAfterWins));
+            var penaltyShift = (int)Math.Round(overpaid * settings.TrapPenaltyResponsivenessBasisPoints);
+            trapPenalty = Math.Clamp(settings.TrapPenaltyBasisPoints + penaltyShift, 0, 10_000);
+            trapMaxPenalty = Math.Clamp(settings.TrapMaxPenaltyBasisPoints + penaltyShift * 2, 0, 10_000);
+            // When under target the trap becomes less likely to arm; when over
+            // target it becomes nearly certain.
+            trapActivation = Math.Clamp(
+                settings.TrapActivationBasisPoints + (int)Math.Round(overpaid * 10_000m), 0, 10_000);
+        }
+
+        // Per-session noise makes the hidden profile less predictable without
+        // changing the long-run accountant correction.
+        var noiseRange = Math.Clamp(settings.WinRateNoiseBasisPoints, 0, 5_000);
+        if (noiseRange > 0)
+        {
+            var noiseRng = new SplitMix64Rng(DeterministicSeed.Derive(entropySeed, "double-up-accountant-noise"));
+            winBasisPoints += noiseRng.NextInt(noiseRange * 2 + 1) - noiseRange;
+        }
+
         return new DoubleUpSteeringProfile(
             bucket,
-            Math.Clamp(winBasisPoints, 0, 10_000),
+            Math.Clamp(winBasisPoints, settings.MinimumWinBasisPoints, settings.MaximumWinBasisPoints),
             Math.Clamp(settings.NearMissBasisPoints, 0, 10_000),
             entropySeed,
-            Math.Max(0, settings.TrapAfterWins),
-            Math.Clamp(settings.TrapPenaltyBasisPoints, 0, 10_000),
-            Math.Clamp(settings.TrapMaxPenaltyBasisPoints, 0, 10_000),
-            Math.Clamp(settings.TrapCardBasisPoints, 0, 10_000));
+            trapAfterWins,
+            trapPenalty,
+            trapMaxPenalty,
+            trapCard,
+            trapActivation);
     }
 
     public static CleanRoomCard[] BuildDoubleUpPlayDeck(

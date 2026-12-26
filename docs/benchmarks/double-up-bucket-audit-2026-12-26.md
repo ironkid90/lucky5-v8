@@ -1,4 +1,6 @@
-﻿# Lucky5 Double-Up Bucket Steering + Gameplay RTP Audit (2026-12-26)
+# Lucky5 Double-Up Bucket Steering + Gameplay RTP Audit (2026-12-26)
+
+> **Historical note:** this report covers the static bucket/trap build `ee7045e`. The controller was subsequently replaced by the dynamic machine-level RTP accountant; see [double-up-accountant-2026-12-26.md](double-up-accountant-2026-12-26.md) for the current behavior and measurements.
 
 ## Scope
 
