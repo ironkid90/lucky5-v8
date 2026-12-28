@@ -45,7 +45,7 @@ jobs:
           node tests/e2e/cabinet-startup.mjs
       - name: Preserve runner diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: agent-toolkit-${{ matrix.os }}-${{ github.sha }}
           path: |
@@ -120,7 +120,7 @@ jobs:
           node tests/integration/lucky5-cluster.mjs
       - name: Preserve integration diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: online-integration-${{ github.sha }}
           path: |
